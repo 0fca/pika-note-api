@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using OpenIddict.Client;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
@@ -16,15 +17,18 @@ namespace PikaNoteAPI.Infrastructure.Adapters.Http;
 public class NoteStorageHttpClient : INoteStorageHttpClient
 {
     private readonly IConfiguration _configuration;
+    private readonly ILogger<NoteStorageHttpClient> _logger;
     private readonly OpenIddictClientService _openIddictClientService;
     private readonly CookieContainer _cookieContainer;
     
     public NoteStorageHttpClient(
         IConfiguration configuration,
-        OpenIddictClientService openIddictClientService
+        OpenIddictClientService openIddictClientService,
+        ILogger<NoteStorageHttpClient> logger
     )
     {
         this._configuration = configuration;
+        this._logger = logger;
         this._cookieContainer = new CookieContainer();
         this._openIddictClientService = openIddictClientService;
     }
@@ -125,6 +129,14 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         if (response.StatusCode == HttpStatusCode.BadRequest
             || response.StatusCode == HttpStatusCode.NotFound)
         {
+            var responseBody = await response.Content.ReadAsStringAsync();
+            _logger.LogWarning(
+                "PikaCore rejected attachment object validation with {StatusCode}. Bucket {BucketId}, category {CategoryId}, object path {ObjectPath}. Response: {ResponseBody}",
+                (int)response.StatusCode,
+                bucketId,
+                categoryId,
+                objectName,
+                responseBody);
             return null;
         }
 
@@ -164,6 +176,14 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         if (response.StatusCode == HttpStatusCode.BadRequest
             || response.StatusCode == HttpStatusCode.NotFound)
         {
+            var responseBody = await response.Content.ReadAsStringAsync();
+            _logger.LogWarning(
+                "PikaCore rejected attachment download initialization with {StatusCode}. Bucket {BucketId}, category {CategoryId}, object path {ObjectPath}. Response: {ResponseBody}",
+                (int)response.StatusCode,
+                bucketId,
+                categoryId,
+                objectPath,
+                responseBody);
             return null;
         }
         if (response.StatusCode == HttpStatusCode.Unauthorized

@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using PikaNoteAPI.Application.Filters;
 using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Domain.Models.DTO;
@@ -17,7 +18,9 @@ namespace PikaNoteAPI.Application.Controllers;
 [EnableCors("Base")]
 [PikaCoreAuthorize]
 [Authorize(Policy = "AdministratorOrModerator")]
-public sealed class AttachmentController(INotes notes) : ControllerBase
+public sealed class AttachmentController(
+    INotes notes,
+    ILogger<AttachmentController> logger) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> List(string noteId)
@@ -45,6 +48,7 @@ public sealed class AttachmentController(INotes notes) : ControllerBase
 
         if (input == null)
         {
+            logger.LogWarning("Attachment add rejected with 400: empty payload for note {NoteId}", noteId);
             return BadRequest(new ApiResponse { Success = false, Message = "Attachment payload is required." });
         }
 
@@ -58,10 +62,18 @@ public sealed class AttachmentController(INotes notes) : ControllerBase
         }
         catch (ArgumentException exception)
         {
+            logger.LogWarning(
+                "Attachment add rejected with 400 for note {NoteId}: {Message}",
+                noteId,
+                exception.Message);
             return BadRequest(new ApiResponse { Success = false, Message = exception.Message });
         }
         catch (InvalidOperationException exception)
         {
+            logger.LogWarning(
+                "Attachment add rejected with 400 for note {NoteId}: {Message}",
+                noteId,
+                exception.Message);
             return BadRequest(new ApiResponse { Success = false, Message = exception.Message });
         }
         catch (AuthenticationException)
