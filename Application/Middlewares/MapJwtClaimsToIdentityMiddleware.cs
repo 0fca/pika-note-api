@@ -68,6 +68,8 @@ public class MapJwtClaimsToIdentityMiddleware
             roleType: ClaimTypes.Role));
         var mappedRoles = claims.Where(claim => claim.Type == ClaimTypes.Role).Select(claim => claim.Value).ToList();
         context.Items[RoleDiagnosticsKey] = new RoleMappingDiagnostics(
+            jwt.Payload.ContainsKey("realm_access"),
+            jwt.Payload.ContainsKey("aud"),
             jwt.Claims.Any(claim => claim.Type == KeycloakClaimTypes.RealmAccess),
             jwt.Claims.Any(claim => claim.Type == KeycloakClaimTypes.Roles),
             mappedRoles.Any(role => role is "Administrator" or "Moderator"),
@@ -78,4 +80,5 @@ public class MapJwtClaimsToIdentityMiddleware
 }
 
 internal sealed record RoleMappingDiagnostics(
-    bool RealmAccessPresent, bool RealmRolesPresent, bool RequiredRoleMapped, bool CaseInsensitiveRoleMapped);
+    bool RealmAccessInPayload, bool AudienceInPayload, bool RealmAccessPresent, bool RealmRolesPresent,
+    bool RequiredRoleMapped, bool CaseInsensitiveRoleMapped);

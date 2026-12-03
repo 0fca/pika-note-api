@@ -97,9 +97,12 @@ namespace PikaNoteAPI
                         {
                             var mapping = http.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey] as RoleMappingDiagnostics;
                             http.RequestServices.GetRequiredService<ILogger<Startup>>().LogWarning(
-                                "Attachment role policy denied the request. Identity cookie present: {CookiePresent}; mapped authenticated identity present: {IdentityPresent}; realm_access present: {RealmAccessPresent}; realm_roles present: {RealmRolesPresent}; required role mapped: {RequiredRoleMapped}; required role mapped ignoring case: {CaseInsensitiveRoleMapped}.",
+                                "Attachment role policy denied the request. Identity cookie present: {CookiePresent}; identity cookie count: {CookieCount}; mapped authenticated identity present: {IdentityPresent}; realm_access in JWT payload: {RealmAccessInPayload}; aud in JWT payload: {AudienceInPayload}; realm_access present: {RealmAccessPresent}; realm_roles present: {RealmRolesPresent}; required role mapped: {RequiredRoleMapped}; required role mapped ignoring case: {CaseInsensitiveRoleMapped}.",
                                 http.Request.Cookies.ContainsKey(".AspNet.Identity"),
+                                CountIdentityCookies(http.Request),
                                 context.User.Identities.Any(identity => identity.IsAuthenticated),
+                                mapping?.RealmAccessInPayload,
+                                mapping?.AudienceInPayload,
                                 mapping?.RealmAccessPresent,
                                 mapping?.RealmRolesPresent,
                                 mapping?.RequiredRoleMapped,
@@ -146,6 +149,18 @@ namespace PikaNoteAPI
                     .GetAwaiter().GetResult());
             services.AddSingleton<IBuckets, Buckets>();
             services.AddControllers();
+        }
+
+        internal static int CountIdentityCookies(HttpRequest request)
+        {
+            return request.Headers.Cookie
+                .SelectMany(header => (header ?? string.Empty).Split(';'))
+                .Count(pair =>
+                {
+                    var separator = pair.IndexOf('=');
+                    return separator >= 0
+                        && string.Equals(pair[..separator].Trim(), ".AspNet.Identity", StringComparison.Ordinal);
+                });
         }
 
         public void Configure(IApplicationBuilder app, IWebHostEnvironment env)

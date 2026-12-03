@@ -193,10 +193,32 @@ public class AttachmentContractTests
         context.Request.Headers.Cookie = ".AspNet.Identity=" + token;
         await new MapJwtClaimsToIdentityMiddleware(_ => Task.CompletedTask).InvokeAsync(context);
         var diagnostics = Assert.IsType<RoleMappingDiagnostics>(context.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey]);
+        Assert.False(diagnostics.RealmAccessInPayload);
+        Assert.True(diagnostics.AudienceInPayload);
         Assert.False(diagnostics.RealmAccessPresent);
         Assert.False(diagnostics.RealmRolesPresent);
         Assert.False(diagnostics.RequiredRoleMapped);
         Assert.False(diagnostics.CaseInsensitiveRoleMapped);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DuplicateIdentityCookiesAreCountedWithoutLoggingTheirValues(bool adminFirst)
+    {
+        var noRoles = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(),
+            new JwtPayload { ["aud"] = "pika-core" }));
+        var admin = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(),
+            new JwtPayload { ["realm_access"] = new Dictionary<string, object> { ["roles"] = new[] { "Administrator" } } }));
+        var context = new DefaultHttpContext();
+        var first = adminFirst ? admin : noRoles;
+        var second = adminFirst ? noRoles : admin;
+        context.Request.Headers.Cookie = $".AspNet.Identity={first}; .AspNet.Identity={second}; .AspNet.Identity.Refresh=refresh";
+        Assert.Equal(2, PikaNoteAPI.Startup.CountIdentityCookies(context.Request));
+        await new MapJwtClaimsToIdentityMiddleware(_ => Task.CompletedTask).InvokeAsync(context);
+        var diagnostics = Assert.IsType<RoleMappingDiagnostics>(context.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey]);
+        Assert.Equal(!adminFirst, diagnostics.RealmAccessInPayload);
+        Assert.Equal(!adminFirst, diagnostics.RequiredRoleMapped);
     }
 }
 
