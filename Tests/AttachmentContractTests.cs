@@ -177,6 +177,8 @@ public class AttachmentContractTests
         {
             Assert.Contains(logger.Messages, message =>
                 message.Contains("Attachment role policy denied") && !message.Contains(token));
+            Assert.Equal(context.TraceIdentifier, context.Response.Headers["X-Pika-Auth-Diagnostic-Id"].ToString());
+            Assert.Contains(logger.Messages, message => message.Contains($"Diagnostic ID: {context.TraceIdentifier}"));
             Assert.Contains(logger.Messages, message =>
                 message.Contains("realm_access present: True") &&
                 message.Contains("required role mapped: False") &&
