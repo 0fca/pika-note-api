@@ -95,10 +95,15 @@ namespace PikaNoteAPI
                             && http.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()
                                 ?.ControllerTypeInfo.AsType() == typeof(AttachmentController))
                         {
+                            var mapping = http.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey] as RoleMappingDiagnostics;
                             http.RequestServices.GetRequiredService<ILogger<Startup>>().LogWarning(
-                                "Attachment role policy denied the request. Identity cookie present: {CookiePresent}; mapped authenticated identity present: {IdentityPresent}.",
+                                "Attachment role policy denied the request. Identity cookie present: {CookiePresent}; mapped authenticated identity present: {IdentityPresent}; realm_access present: {RealmAccessPresent}; realm_roles present: {RealmRolesPresent}; required role mapped: {RequiredRoleMapped}; required role mapped ignoring case: {CaseInsensitiveRoleMapped}.",
                                 http.Request.Cookies.ContainsKey(".AspNet.Identity"),
-                                context.User.Identities.Any(identity => identity.IsAuthenticated));
+                                context.User.Identities.Any(identity => identity.IsAuthenticated),
+                                mapping?.RealmAccessPresent,
+                                mapping?.RealmRolesPresent,
+                                mapping?.RequiredRoleMapped,
+                                mapping?.CaseInsensitiveRoleMapped);
                         }
                         return allowed;
                     }));

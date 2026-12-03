@@ -1,4 +1,5 @@
-﻿using System.Collections.Generic;
+﻿using System;
+using System.Collections.Generic;
 using System.IdentityModel.Tokens.Jwt;
 using System.Linq;
 using System.Security.Claims;
@@ -13,6 +14,7 @@ namespace PikaNoteAPI.Application.Middlewares;
 
 public class MapJwtClaimsToIdentityMiddleware
 {
+    internal static readonly object RoleDiagnosticsKey = new();
     private readonly RequestDelegate _next;
 
     public MapJwtClaimsToIdentityMiddleware(RequestDelegate next)
@@ -64,6 +66,16 @@ public class MapJwtClaimsToIdentityMiddleware
             authenticationType: "Bearer",
             nameType: ClaimTypes.Name,
             roleType: ClaimTypes.Role));
+        var mappedRoles = claims.Where(claim => claim.Type == ClaimTypes.Role).Select(claim => claim.Value).ToList();
+        context.Items[RoleDiagnosticsKey] = new RoleMappingDiagnostics(
+            jwt.Claims.Any(claim => claim.Type == KeycloakClaimTypes.RealmAccess),
+            jwt.Claims.Any(claim => claim.Type == KeycloakClaimTypes.Roles),
+            mappedRoles.Any(role => role is "Administrator" or "Moderator"),
+            mappedRoles.Any(role => string.Equals(role, "Administrator", StringComparison.OrdinalIgnoreCase)
+                                    || string.Equals(role, "Moderator", StringComparison.OrdinalIgnoreCase)));
         await _next(context);
     }
 }
+
+internal sealed record RoleMappingDiagnostics(
+    bool RealmAccessPresent, bool RealmRolesPresent, bool RequiredRoleMapped, bool CaseInsensitiveRoleMapped);

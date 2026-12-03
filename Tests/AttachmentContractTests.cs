@@ -140,6 +140,7 @@ public class AttachmentContractTests
     [InlineData("Administrator", true)]
     [InlineData("Moderator", true)]
     [InlineData("User", false)]
+    [InlineData("administrator", false)]
     public async Task AttachmentRolePolicyRecognizesRolesInKeycloakAccessToken(string role, bool allowed)
     {
         var services = new ServiceCollection();
@@ -173,8 +174,29 @@ public class AttachmentContractTests
         if (allowed)
             Assert.Empty(logger.Messages);
         else
+        {
             Assert.Contains(logger.Messages, message =>
                 message.Contains("Attachment role policy denied") && !message.Contains(token));
+            Assert.Contains(logger.Messages, message =>
+                message.Contains("realm_access present: True") &&
+                message.Contains("required role mapped: False") &&
+                message.Contains($"required role mapped ignoring case: {role == "administrator"}"));
+        }
+    }
+
+    [Fact]
+    public async Task RoleDiagnosticsDoNotClaimMissingRealmAccessWasMapped()
+    {
+        var context = new DefaultHttpContext();
+        var token = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(),
+            new JwtPayload { ["aud"] = "pika-core" }));
+        context.Request.Headers.Cookie = ".AspNet.Identity=" + token;
+        await new MapJwtClaimsToIdentityMiddleware(_ => Task.CompletedTask).InvokeAsync(context);
+        var diagnostics = Assert.IsType<RoleMappingDiagnostics>(context.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey]);
+        Assert.False(diagnostics.RealmAccessPresent);
+        Assert.False(diagnostics.RealmRolesPresent);
+        Assert.False(diagnostics.RequiredRoleMapped);
+        Assert.False(diagnostics.CaseInsensitiveRoleMapped);
     }
 }
 
