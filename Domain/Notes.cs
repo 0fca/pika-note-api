@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Configuration;
 using Pika.Domain.Notes.Data;
 using PikaNoteAPI.Adapters.Database.Note.Repositories;
 using PikaNoteAPI.Domain.Contract;
@@ -17,13 +18,16 @@ namespace PikaNoteAPI.Domain
     {
         private readonly NoteRepository _noteRepository;
         private readonly NoteFileRepository _noteFileRepository;
+        private readonly IConfiguration _configuration;
         private ISecurityService? _securityService;
         public Notes(NoteRepository noteRepository, 
-                    NoteFileRepository noteFileRepository
+                    NoteFileRepository noteFileRepository,
+                    IConfiguration configuration
             )
         {
             this._noteRepository = noteRepository;
             this._noteFileRepository = noteFileRepository;
+            this._configuration = configuration;
         }
 
         public async Task<string?> Add(
@@ -158,6 +162,92 @@ namespace PikaNoteAPI.Domain
         public bool HasSecurityConfigured()
         {
             return this._securityService != null;
+        }
+
+        public async Task<IReadOnlyList<AttachmentDTO>?> GetAttachments(string token, string noteId)
+        {
+            if (await GetNoteByIdAsUser(token, noteId) == null)
+            {
+                return null;
+            }
+
+            var note = await _noteRepository.FindByIdAsync(noteId);
+            return (note?.Attachments ?? [])
+                .Select(ToAttachmentDto)
+                .ToList();
+        }
+
+        public async Task<AttachmentDTO?> AddAttachment(string token, string noteId, AddAttachmentDto input)
+        {
+            if (input == null || string.IsNullOrWhiteSpace(input.BucketId)
+                || string.IsNullOrWhiteSpace(input.CategoryId)
+                || string.IsNullOrWhiteSpace(input.ObjectPath)
+                || string.IsNullOrWhiteSpace(input.DisplayName))
+            {
+                throw new ArgumentException("bucketId, categoryId, objectPath, and displayName are required.");
+            }
+
+            if (await GetNoteByIdAsUser(token, noteId) == null)
+            {
+                return null;
+            }
+
+            var note = await _noteRepository.FindByIdAsync(noteId);
+            if (note == null)
+            {
+                return null;
+            }
+
+            var existing = (note.Attachments ?? [])
+                .FirstOrDefault(attachment =>
+                    attachment.BucketId == input.BucketId
+                    && attachment.CategoryId == input.CategoryId
+                    && attachment.ObjectPath == input.ObjectPath);
+            if (existing != null)
+            {
+                return ToAttachmentDto(existing);
+            }
+
+            var attachment = new NoteAttachment
+            {
+                Id = Guid.NewGuid().ToString(),
+                BucketId = input.BucketId,
+                CategoryId = input.CategoryId,
+                ObjectPath = input.ObjectPath,
+                DisplayName = input.DisplayName,
+                ContentType = input.ContentType,
+                Size = input.Size,
+                LastModified = input.LastModified,
+                AddedAt = DateTimeOffset.UtcNow
+            };
+            note.AddAttachment(attachment);
+            await _noteRepository.UpdateAsync(noteId, note);
+            return ToAttachmentDto(attachment);
+        }
+
+        public async Task<AttachmentDTO?> GetAttachment(string token, string noteId, string attachmentId)
+        {
+            var attachments = await GetAttachments(token, noteId);
+            return attachments?.FirstOrDefault(attachment => attachment.Id == attachmentId);
+        }
+
+        private AttachmentDTO ToAttachmentDto(NoteAttachment attachment)
+        {
+            var baseUrl = (_configuration.GetConnectionString("PikaCoreAPI") ?? string.Empty).TrimEnd('/');
+            var objectUrl = $"{baseUrl}/Api/v1/Storage/{Uri.EscapeDataString(attachment.BucketId)}/{attachment.ObjectPath}";
+            return new AttachmentDTO
+            {
+                Id = attachment.Id,
+                BucketId = attachment.BucketId,
+                CategoryId = attachment.CategoryId,
+                DisplayName = attachment.DisplayName,
+                ContentType = attachment.ContentType,
+                Size = attachment.Size,
+                LastModified = attachment.LastModified,
+                AddedAt = attachment.AddedAt,
+                DownloadUrl = $"{objectUrl}?inline=false",
+                GoToUrl = $"{objectUrl}?inline=true"
+            };
         }
     }
 }

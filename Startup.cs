@@ -161,7 +161,7 @@ namespace PikaNoteAPI
             var containerName = this.Configuration["ContainerName"];
             var noteRepository = new NoteRepository(client, databaseName, containerName);
             var noteFileRepository = new NoteFileRepository(this.Configuration);
-            var noteService = new Notes(noteRepository, noteFileRepository);
+            var noteService = new Notes(noteRepository, noteFileRepository, Configuration);
             var database = await client.CreateDatabaseIfNotExistsAsync(databaseName);
             await database.Database.CreateContainerIfNotExistsAsync(containerName, "/id");
             return noteService;

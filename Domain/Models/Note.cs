@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Newtonsoft.Json;
 using System.Text.Json.Serialization;
 
@@ -27,6 +28,16 @@ public class Note
     [JsonProperty(PropertyName = "timestamp")]
     [JsonPropertyName("timestamp")]
     public DateTime Timestamp { get; private set; } = DateTime.UtcNow;
+
+    [JsonProperty(PropertyName = "attachments", NullValueHandling = NullValueHandling.Ignore)]
+    [JsonPropertyName("attachments")]
+    public List<NoteAttachment>? Attachments { get; private set; }
+
+    public void AddAttachment(NoteAttachment attachment)
+    {
+        Attachments ??= new List<NoteAttachment>();
+        Attachments.Add(attachment);
+    }
 
     [JsonProperty(PropertyName = "type")]
     [JsonPropertyName("type")]
