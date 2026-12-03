@@ -7,14 +7,17 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.Azure.Cosmos;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi.Models;
 using OpenIddict.Client;
 using PikaNoteAPI.Adapters.Database.Note.Repositories;
 using PikaNoteAPI.Application.Extensions;
+using PikaNoteAPI.Application.Controllers;
 using PikaNoteAPI.Application.Middlewares;
 using PikaNoteAPI.Domain;
 using PikaNoteAPI.Domain.Contract;
@@ -87,7 +90,17 @@ namespace PikaNoteAPI
                     policy.RequireAssertion(context =>
                     {
                         var roleClaims = context.User.FindAll(ClaimTypes.Role).Select(c => c.Value);
-                        return roleClaims.Contains("Administrator") || roleClaims.Contains("Moderator");
+                        var allowed = roleClaims.Contains("Administrator") || roleClaims.Contains("Moderator");
+                        if (!allowed && context.Resource is HttpContext http
+                            && http.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()
+                                ?.ControllerTypeInfo.AsType() == typeof(AttachmentController))
+                        {
+                            http.RequestServices.GetRequiredService<ILogger<Startup>>().LogWarning(
+                                "Attachment role policy denied the request. Identity cookie present: {CookiePresent}; mapped authenticated identity present: {IdentityPresent}.",
+                                http.Request.Cookies.ContainsKey(".AspNet.Identity"),
+                                context.User.Identities.Any(identity => identity.IsAuthenticated));
+                        }
+                        return allowed;
                     }));
             });
             services.AddHealthChecks();

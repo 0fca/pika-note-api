@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenIddict.Abstractions;
 using OpenIddict.Validation;
@@ -44,6 +45,7 @@ public class PikaCoreResolutionTests
         var request = fixture.Request("folder/file.txt");
         request.UserToken = "invalid";
         Assert.Equal(401, Assert.IsType<UnauthorizedObjectResult>(await fixture.Controller.ResolveReference(request)).StatusCode);
+        Assert.Contains(fixture.Logs, message => message.Contains("validation rejected the token"));
         request.UserToken = "valid";
         fixture.BucketAllowed = false;
         Assert.Equal(403, Assert.IsType<ObjectResult>(await fixture.Controller.ResolveReference(request)).StatusCode);
@@ -64,6 +66,45 @@ public class PikaCoreResolutionTests
         fixture.Configuration["AttachmentStorage:UserTokenAudience"] = "another-audience";
         Assert.Equal(401, Assert.IsType<UnauthorizedObjectResult>(
             await fixture.Controller.ResolveReference(fixture.Request("folder/file.txt"))).StatusCode);
+        Assert.Contains(fixture.Logs, message => message.Contains("does not match the configured audience"));
+    }
+
+    [Fact]
+    public async Task MissingAudienceOnValidatedPrincipalIsDistinguishedFromMismatch()
+    {
+        var fixture = new Fixture();
+        fixture.Principal.SetAudiences([]);
+        Assert.Equal(401, Assert.IsType<UnauthorizedObjectResult>(
+            await fixture.Controller.ResolveReference(fixture.Request("folder/file.txt"))).StatusCode);
+        Assert.Contains(fixture.Logs, message => message.Contains("no audience in the validated principal"));
+    }
+
+    [Fact]
+    public async Task MissingAudienceIsLoggedAndFailsClosed()
+    {
+        var fixture = new Fixture();
+        fixture.Configuration["AttachmentStorage:UserTokenAudience"] = null;
+        var request = fixture.Request("folder/file.txt");
+        request.UserToken = "private-user-token";
+        var result = Assert.IsType<ObjectResult>(await fixture.Controller.ResolveReference(request));
+        Assert.Equal(503, result.StatusCode);
+        Assert.Equal("identity_unavailable", Property(result.Value!, "code"));
+        Assert.Contains(fixture.Logs, message => message.Contains("UserTokenAudience is not configured"));
+        Assert.DoesNotContain(fixture.Logs, message => message.Contains(request.UserToken));
+    }
+
+    [Fact]
+    public async Task IdentityProviderErrorIsLoggedWithoutTokenOrProviderDescription()
+    {
+        var fixture = new Fixture();
+        var request = fixture.Request("folder/file.txt");
+        request.UserToken = "unavailable";
+        var result = Assert.IsType<ObjectResult>(await fixture.Controller.ResolveReference(request));
+        Assert.Equal(503, result.StatusCode);
+        Assert.Equal("identity_unavailable", Property(result.Value!, "code"));
+        Assert.Contains(fixture.Logs, message => message.Contains("OpenIddict error server_error"));
+        Assert.DoesNotContain(fixture.Logs, message => message.Contains("private-provider-description"));
+        Assert.DoesNotContain(fixture.Logs, message => message.Contains(request.UserToken));
     }
 
     [Fact]
@@ -84,17 +125,19 @@ public class PikaCoreResolutionTests
         private readonly IdDataProtection _protection = new(new EphemeralDataProtectionProvider(), new UniqueCode());
         public AttachmentStorageController Controller { get; }
         public IConfiguration Configuration { get; }
+        public ClaimsPrincipal Principal { get; }
+        public List<string> Logs { get; } = [];
         public bool BucketAllowed { get; set; } = true;
         public int Initializations { get; private set; }
 
         public Fixture(bool includeKey = true)
         {
-            var principal = new ClaimsPrincipal(new ClaimsIdentity(
+            Principal = new ClaimsPrincipal(new ClaimsIdentity(
                 [new Claim("realm_access", "{\"roles\":[\"bucket_role\"]}")], "test"));
-            principal.SetAudiences("user-audience");
+            Principal.SetAudiences("user-audience");
             var services = new ServiceCollection()
                 .AddSingleton<IOpenIddictValidationFactory, FakeValidationFactory>()
-                .AddSingleton<IOpenIddictValidationDispatcher>(new FakeValidationDispatcher(principal))
+                .AddSingleton<IOpenIddictValidationDispatcher>(new FakeValidationDispatcher(Principal))
                 .BuildServiceProvider();
             var validation = new OpenIddictValidationService(services);
 
@@ -128,7 +171,7 @@ public class PikaCoreResolutionTests
             };
             Configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
             Controller = new AttachmentStorageController(mediator, _protection, storage, new MimeTypeMapper(),
-                buffer, validation, Configuration)
+                buffer, validation, Configuration, new CapturingLogger(Logs))
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
             };
@@ -164,9 +207,19 @@ public class PikaCoreResolutionTests
             var authentication = Assert.IsType<ProcessAuthenticationContext>(context);
             if (authentication.AccessToken == "invalid")
                 authentication.Reject(error: "invalid_token");
+            else if (authentication.AccessToken == "unavailable")
+                authentication.Reject(error: "server_error", description: "private-provider-description");
             else
                 authentication.AccessTokenPrincipal = principal.Clone();
             return ValueTask.CompletedTask;
         }
+    }
+
+    private sealed class CapturingLogger(List<string> messages) : ILogger<AttachmentStorageController>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => messages.Add(formatter(state, exception));
     }
 }

@@ -1,15 +1,20 @@
 extern alias noteapi;
 
 using System.Reflection;
+using System.IdentityModel.Tokens.Jwt;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
+using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json;
 using PikaCore.Infrastructure.Security;
 using PikaNoteAPI.Application.Controllers;
@@ -101,7 +106,8 @@ public class AttachmentContractTests
             Task.FromResult(unavailable ? TokenValidationResult.Unavailable() : TokenValidationResult.Failure());
         var actionContext = new ActionContext(new DefaultHttpContext(), new RouteData(), new ActionDescriptor());
         var context = new AuthorizationFilterContext(actionContext, new List<IFilterMetadata>());
-        await new PikaCoreAuthorizationFilter(security).OnAuthorizationAsync(context);
+        await new PikaCoreAuthorizationFilter(security, NullLogger<PikaCoreAuthorizationFilter>.Instance)
+            .OnAuthorizationAsync(context);
         Assert.Equal(status, Assert.IsAssignableFrom<IStatusCodeActionResult>(context.Result).StatusCode);
     }
 
@@ -129,6 +135,56 @@ public class AttachmentContractTests
         Assert.False(invoked);
         Assert.Equal(401, context.Response.StatusCode);
     }
+
+    [Theory]
+    [InlineData("Administrator", true)]
+    [InlineData("Moderator", true)]
+    [InlineData("User", false)]
+    public async Task AttachmentRolePolicyRecognizesRolesInKeycloakAccessToken(string role, bool allowed)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        new PikaNoteAPI.Startup(new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Authority"] = "https://identity.test" }).Build())
+            .ConfigureServices(services);
+        var logger = new CapturingLogger<PikaNoteAPI.Startup>();
+        services.AddSingleton<ILogger<PikaNoteAPI.Startup>>(logger);
+        using var provider = services.BuildServiceProvider();
+        var policy = await provider.GetRequiredService<IAuthorizationPolicyProvider>()
+            .GetPolicyAsync("AdministratorOrModerator");
+        var context = new DefaultHttpContext { RequestServices = provider };
+        context.SetEndpoint(new Endpoint(_ => Task.CompletedTask,
+            new EndpointMetadataCollection(new ControllerActionDescriptor
+            {
+                ControllerTypeInfo = typeof(AttachmentController).GetTypeInfo()
+            }), "attachments"));
+        var payload = new JwtPayload
+        {
+            ["realm_access"] = new Dictionary<string, object> { ["roles"] = new[] { role } },
+            ["aud"] = "pika-core"
+        };
+        var token = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(), payload));
+        context.Request.Headers.Cookie = ".AspNet.Identity=" + token;
+        var middleware = new MapJwtClaimsToIdentityMiddleware(_ => Task.CompletedTask);
+        await middleware.InvokeAsync(context);
+        var result = await provider.GetRequiredService<IAuthorizationService>()
+            .AuthorizeAsync(context.User, context, policy!);
+        Assert.Equal(allowed, result.Succeeded);
+        if (allowed)
+            Assert.Empty(logger.Messages);
+        else
+            Assert.Contains(logger.Messages, message =>
+                message.Contains("Attachment role policy denied") && !message.Contains(token));
+    }
+}
+
+public class CapturingLogger<T> : ILogger<T>
+{
+    public List<string> Messages { get; } = [];
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+    public bool IsEnabled(LogLevel level) => true;
+    public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception,
+        Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
 }
 
 public class FailingNotes(int status) : INotes
