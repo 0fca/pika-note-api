@@ -8,5 +8,10 @@ public interface INoteStorageHttpClient
     public Task<AddNoteResultDTO?> CreateNoteObject(string token, string objectName, string bucketId, string humanName, string content);
     public Task<string?> GetNoteRawContentByIdAsUser(string token, string bucketId, string objectName);
     public Task<StorageObjectInfoDTO?> GetObjectInfo(string token, string bucketId, string categoryId, string objectName);
+    public Task<AttachmentStorageDownloadDTO?> InitializeAttachmentDownload(
+        string token,
+        string bucketId,
+        string categoryId,
+        string objectPath);
 
 }

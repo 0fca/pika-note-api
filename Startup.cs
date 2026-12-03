@@ -4,6 +4,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Azure.Cosmos;
@@ -120,9 +121,11 @@ namespace PikaNoteAPI
             services.AddSingleton<IChatToolService, ChatToolService>();
             services.AddTransient<BucketRepository>();
             services.AddSingleton<NoteStorageHttpClient>();
-            services.AddSingleton<INotes>(
-                InitializeCosmosClientInstanceAsync().GetAwaiter().GetResult()
-                );
+            services.AddDataProtection();
+            services.AddSingleton<INotes>(serviceProvider =>
+                InitializeCosmosClientInstanceAsync(
+                    serviceProvider.GetRequiredService<IDataProtectionProvider>())
+                    .GetAwaiter().GetResult());
             services.AddSingleton<IBuckets, Buckets>();
             services.AddControllers();
         }
@@ -154,14 +157,15 @@ namespace PikaNoteAPI
             });
         }
 
-        private async Task<Notes> InitializeCosmosClientInstanceAsync()
+        private async Task<Notes> InitializeCosmosClientInstanceAsync(
+            IDataProtectionProvider dataProtectionProvider)
         {
             var client = new CosmosClient(Configuration.GetConnectionString("Main"));
             var databaseName = this.Configuration["DatabaseName"];
             var containerName = this.Configuration["ContainerName"];
             var noteRepository = new NoteRepository(client, databaseName, containerName);
             var noteFileRepository = new NoteFileRepository(this.Configuration);
-            var noteService = new Notes(noteRepository, noteFileRepository, Configuration);
+            var noteService = new Notes(noteRepository, noteFileRepository, dataProtectionProvider);
             var database = await client.CreateDatabaseIfNotExistsAsync(databaseName);
             await database.Database.CreateContainerIfNotExistsAsync(containerName, "/id");
             return noteService;

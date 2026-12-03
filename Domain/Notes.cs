@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Microsoft.Extensions.Configuration;
+using Microsoft.AspNetCore.DataProtection;
 using Pika.Domain.Notes.Data;
 using PikaNoteAPI.Adapters.Database.Note.Repositories;
 using PikaNoteAPI.Domain.Contract;
@@ -18,16 +18,17 @@ namespace PikaNoteAPI.Domain
     {
         private readonly NoteRepository _noteRepository;
         private readonly NoteFileRepository _noteFileRepository;
-        private readonly IConfiguration _configuration;
+        private readonly IDataProtector _attachmentPathProtector;
         private ISecurityService? _securityService;
         public Notes(NoteRepository noteRepository, 
                     NoteFileRepository noteFileRepository,
-                    IConfiguration configuration
+                    IDataProtectionProvider dataProtectionProvider
             )
         {
             this._noteRepository = noteRepository;
             this._noteFileRepository = noteFileRepository;
-            this._configuration = configuration;
+            this._attachmentPathProtector =
+                dataProtectionProvider.CreateProtector("PikaNote.Attachments.ObjectPath.v1");
         }
 
         public async Task<string?> Add(
@@ -172,9 +173,18 @@ namespace PikaNoteAPI.Domain
             }
 
             var note = await _noteRepository.FindByIdAsync(noteId);
-            return (note?.Attachments ?? [])
-                .Select(ToAttachmentDto)
-                .ToList();
+            if (note == null)
+            {
+                return null;
+            }
+
+            var result = new List<AttachmentDTO>();
+            foreach (var attachment in note.Attachments ?? [])
+            {
+                result.Add(await ToAttachmentDto(token, attachment));
+            }
+
+            return result;
         }
 
         public async Task<AttachmentDTO?> AddAttachment(string token, string noteId, AddAttachmentDto input)
@@ -202,24 +212,25 @@ namespace PikaNoteAPI.Domain
                 throw new InvalidOperationException("The note does not have a valid bucket.");
             }
 
-            var objectInfo = await _noteFileRepository.GetObjectInfo(
+            var download = await _noteFileRepository.InitializeAttachmentDownload(
                 token,
                 note.BucketId,
                 input.CategoryId,
                 input.ObjectPath);
-            if (objectInfo == null)
+            if (download == null)
             {
                 throw new ArgumentException("The referenced PikaCore object does not exist or is not accessible.");
             }
 
+            var protectedObjectPath = _attachmentPathProtector.Protect(input.ObjectPath);
             var existing = (note.Attachments ?? [])
                 .FirstOrDefault(attachment =>
                     attachment.BucketId == note.BucketId
                     && attachment.CategoryId == input.CategoryId
-                    && attachment.ObjectPath == input.ObjectPath);
+                    && attachment.ObjectPath == protectedObjectPath);
             if (existing != null)
             {
-                return ToAttachmentDto(existing);
+                return await ToAttachmentDto(token, existing);
             }
 
             var attachment = new NoteAttachment
@@ -227,16 +238,16 @@ namespace PikaNoteAPI.Domain
                 Id = Guid.NewGuid().ToString(),
                 BucketId = note.BucketId,
                 CategoryId = input.CategoryId,
-                ObjectPath = input.ObjectPath,
+                ObjectPath = protectedObjectPath,
                 DisplayName = input.DisplayName,
-                ContentType = objectInfo.ContentType ?? input.ContentType,
-                Size = objectInfo.Size ?? input.Size,
-                LastModified = objectInfo.LastModified ?? input.LastModified,
+                ContentType = download.ContentType ?? input.ContentType,
+                Size = download.Size ?? input.Size,
+                LastModified = download.LastModified ?? input.LastModified,
                 AddedAt = DateTimeOffset.UtcNow
             };
             note.AddAttachment(attachment);
             await _noteRepository.UpdateAsync(noteId, note);
-            return ToAttachmentDto(attachment);
+            return await ToAttachmentDto(token, attachment);
         }
 
         public async Task<AttachmentDTO?> GetAttachment(string token, string noteId, string attachmentId)
@@ -245,22 +256,29 @@ namespace PikaNoteAPI.Domain
             return attachments?.FirstOrDefault(attachment => attachment.Id == attachmentId);
         }
 
-        private AttachmentDTO ToAttachmentDto(NoteAttachment attachment)
+        private async Task<AttachmentDTO> ToAttachmentDto(string token, NoteAttachment attachment)
         {
-            var baseUrl = (_configuration.GetConnectionString("PikaCoreAPI") ?? string.Empty).TrimEnd('/');
-            var objectUrl = $"{baseUrl}/Api/v1/Storage/{Uri.EscapeDataString(attachment.BucketId)}/{attachment.ObjectPath}";
+            var objectPath = _attachmentPathProtector.Unprotect(attachment.ObjectPath);
+            var download = await _noteFileRepository.InitializeAttachmentDownload(
+                token, attachment.BucketId, attachment.CategoryId, objectPath);
+            if (download == null)
+            {
+                throw new InvalidOperationException("The referenced PikaCore object is no longer accessible.");
+            }
+
             return new AttachmentDTO
             {
                 Id = attachment.Id,
                 BucketId = attachment.BucketId,
                 CategoryId = attachment.CategoryId,
                 DisplayName = attachment.DisplayName,
-                ContentType = attachment.ContentType,
-                Size = attachment.Size,
-                LastModified = attachment.LastModified,
+                ContentType = attachment.ContentType ?? download.ContentType,
+                Size = attachment.Size ?? download.Size,
+                LastModified = attachment.LastModified ?? download.LastModified,
                 AddedAt = attachment.AddedAt,
-                DownloadUrl = $"{objectUrl}?inline=false",
-                GoToUrl = $"{objectUrl}?inline=true"
+                DownloadUrl = download.DownloadUrl,
+                GoToUrl = download.DownloadUrl.Replace("inline=false", "inline=true",
+                    StringComparison.Ordinal)
             };
         }
     }

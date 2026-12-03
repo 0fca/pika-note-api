@@ -46,6 +46,16 @@ public class NoteFileRepository
         return await this._noteStorageHttpClient.GetObjectInfo(token, bucketId, categoryId, objectName);
     }
 
+    public async Task<AttachmentStorageDownloadDTO?> InitializeAttachmentDownload(
+        string token,
+        string bucketId,
+        string categoryId,
+        string objectPath)
+    {
+        return await this._noteStorageHttpClient.InitializeAttachmentDownload(
+            token, bucketId, categoryId, objectPath);
+    }
+
     public void ConfigureNoteStorageHttpClient(NoteStorageHttpClient noteStorageHttpClient)
     {
         this._noteStorageHttpClient = noteStorageHttpClient;

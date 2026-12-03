@@ -127,6 +127,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         {
             return null;
         }
+
         if (response.StatusCode == HttpStatusCode.Unauthorized
             || response.StatusCode == HttpStatusCode.Forbidden)
         {
@@ -144,6 +145,37 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         {
             throw new AuthenticationException("It appears that core system could not authenticate us");
         }
+    }
+
+    public async Task<AttachmentStorageDownloadDTO?> InitializeAttachmentDownload(
+        string token,
+        string bucketId,
+        string categoryId,
+        string objectPath)
+    {
+        var http = await this.CreateAuthenticatedClient();
+        var requestUri = $"{http.BaseAddress?.AbsoluteUri.TrimEnd('/')}/Api/v1/AttachmentStorage/InitializeDownload" +
+                         $"?bucketId={Uri.EscapeDataString(bucketId)}" +
+                         $"&categoryId={Uri.EscapeDataString(categoryId)}" +
+                         $"&objectPath={Uri.EscapeDataString(objectPath)}" +
+                         $"&token={Uri.EscapeDataString(token)}" +
+                         "&inline=false";
+        var response = await http.GetAsync(requestUri);
+        if (response.StatusCode == HttpStatusCode.BadRequest
+            || response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+        if (response.StatusCode == HttpStatusCode.Unauthorized
+            || response.StatusCode == HttpStatusCode.Forbidden)
+        {
+            throw new AuthenticationException(
+                $"PikaCore rejected attachment access ({(int)response.StatusCode} {response.StatusCode}).");
+        }
+
+        response.EnsureSuccessStatusCode();
+        await using var content = await response.Content.ReadAsStreamAsync();
+        return await JsonSerializer.DeserializeAsync<AttachmentStorageDownloadDTO>(content);
     }
 
     public async Task<List<BucketDescriptorDTO>?> GetBuckets(string token)
