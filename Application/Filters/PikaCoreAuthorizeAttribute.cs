@@ -29,7 +29,7 @@ public class PikaCoreAuthorizationFilter : IAsyncAuthorizationFilter
         var result = await _securityService.CheckTokenValidityAsync(identityCookie);
         if (!result.IsValid)
         {
-            context.Result = new UnauthorizedResult();
+            context.Result = result.IsUnavailable ? new StatusCodeResult(503) : new UnauthorizedResult();
         }
     }
 }

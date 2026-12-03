@@ -42,11 +42,20 @@ public class NoteFileStorageSecurity
             var token = await _cache.GetStringAsync("service_token");
             if (string.IsNullOrEmpty(token) || IsTokenExpired(token))
             {
-                token = (await _openIddictClientService.AuthenticateWithClientCredentialsAsync(
-                    new OpenIddictClientModels.ClientCredentialsAuthenticationRequest
+                try
                 {
-                    RegistrationId = "base"
-                })).AccessToken;
+                    token = (await _openIddictClientService.AuthenticateWithClientCredentialsAsync(
+                        new OpenIddictClientModels.ClientCredentialsAuthenticationRequest
+                        {
+                            RegistrationId = "base"
+                        })).AccessToken;
+                }
+                catch (Exception)
+                {
+                    _logger.LogWarning("Unable to authenticate the note storage service");
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    return;
+                }
                 await _cache.SetStringAsync("service_token", token, new DistributedCacheEntryOptions
                 {
                     AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(15)

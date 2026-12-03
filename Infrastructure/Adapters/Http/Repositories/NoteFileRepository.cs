@@ -7,7 +7,7 @@ using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
 namespace PikaNoteAPI.Infrastructure.Adapters.Http.Repositories;
 
 // TODO: Move create methods to command section.
-public class NoteFileRepository
+public class NoteFileRepository : INoteFileRepository
 {
     private readonly HttpClient _http;
     private readonly IConfiguration _configuration;
@@ -54,6 +54,12 @@ public class NoteFileRepository
     {
         return await this._noteStorageHttpClient.InitializeAttachmentDownload(
             token, bucketId, categoryId, objectPath);
+    }
+
+    public Task<ResolvedAttachmentDTO> ResolveAttachment(
+        string token, string bucketId, string categoryId, string objectPath, bool initializeDownload = false)
+    {
+        return _noteStorageHttpClient.ResolveAttachment(token, bucketId, categoryId, objectPath, initializeDownload);
     }
 
     public void ConfigureNoteStorageHttpClient(NoteStorageHttpClient noteStorageHttpClient)

@@ -34,4 +34,10 @@ public sealed class AttachmentDTO
 
     [JsonProperty(PropertyName = "goToUrl")]
     public string GoToUrl { get; set; } = string.Empty;
+
+    [JsonProperty(PropertyName = "status")]
+    public string? Status { get; set; }
+
+    [JsonProperty(PropertyName = "statusUrl")]
+    public string? StatusUrl { get; set; }
 }

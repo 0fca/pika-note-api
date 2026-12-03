@@ -27,7 +27,7 @@ public class MapJwtClaimsToIdentityMiddleware
         {
             context.User.AddIdentity(new ClaimsIdentity(
                 new[] { new Claim(ClaimTypes.Role, RoleString.User) },
-                authenticationType: "CookieToken",
+                authenticationType: null,
                 nameType: ClaimTypes.Name,
                 roleType: ClaimTypes.Role));
             await _next(context);

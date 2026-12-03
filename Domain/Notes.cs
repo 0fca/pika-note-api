@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Configuration;
 using Pika.Domain.Notes.Data;
 using PikaNoteAPI.Adapters.Database.Note.Repositories;
 using PikaNoteAPI.Domain.Contract;
@@ -17,19 +18,22 @@ namespace PikaNoteAPI.Domain
 {
     public class Notes : INotes
     {
-        private readonly NoteRepository _noteRepository;
-        private readonly NoteFileRepository _noteFileRepository;
+        private readonly INoteRepository _noteRepository;
+        private readonly INoteFileRepository _noteFileRepository;
         private readonly IDataProtector _legacyAttachmentPathProtector;
+        private readonly IConfiguration _configuration;
         private ISecurityService? _securityService;
-        public Notes(NoteRepository noteRepository, 
-                    NoteFileRepository noteFileRepository,
-                    IDataProtectionProvider dataProtectionProvider
+        public Notes(INoteRepository noteRepository,
+                    INoteFileRepository noteFileRepository,
+                    IDataProtectionProvider dataProtectionProvider,
+                    IConfiguration configuration
             )
         {
             this._noteRepository = noteRepository;
             this._noteFileRepository = noteFileRepository;
             this._legacyAttachmentPathProtector =
                 dataProtectionProvider.CreateProtector("PikaNote.Attachments.ObjectPath.v1");
+            _configuration = configuration;
         }
 
         public async Task<string?> Add(
@@ -74,12 +78,11 @@ namespace PikaNoteAPI.Domain
                     n.Content
                 );
                 if (result == null) { return false; }
-                note.UpdateBucketId(result.BucketId);
-                note.UpdateMachineName(result.MachineName);
-                note.UpdateHumanName(n.Name);
-                await this._noteRepository.UpdateAsync(id, note);
-                
-                return result.BucketId == note.BucketId && result.MachineName == note.MachineName;
+                if (!string.Equals(result.BucketId, currentNote.BucketId, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                await _noteRepository.UpdateNoteFieldsAsync(
+                    id, currentNote.BucketId, result.MachineName, n.Name, note.Type);
+                return true;
             }
             catch (Exception ex)
             {
@@ -166,29 +169,24 @@ namespace PikaNoteAPI.Domain
             return this._securityService != null;
         }
 
-        public async Task<IReadOnlyList<AttachmentDTO>?> GetAttachments(string token, string noteId)
+        public async Task<IReadOnlyList<AttachmentDTO>?> GetAttachments(string token, string noteId, bool metadataOnly = false)
         {
-            if (await GetNoteByIdAsUser(token, noteId) == null)
-            {
-                return null;
-            }
-
             var note = await _noteRepository.FindByIdAsync(noteId);
             if (note == null)
-            {
                 return null;
-            }
+            await AuthorizeAttachmentNote(token, note);
 
             var result = new List<AttachmentDTO>();
             foreach (var attachment in note.Attachments ?? [])
             {
-                result.Add(await ToAttachmentDto(token, attachment));
+                EnsureAttachmentBucket(note, attachment);
+                result.Add(metadataOnly ? ToAttachmentMetadata(attachment) : await ToAttachmentDto(token, attachment));
             }
 
             return result;
         }
 
-        public async Task<AttachmentDTO?> AddAttachment(string token, string noteId, AddAttachmentDto input)
+        public async Task<AttachmentDTO?> AddAttachment(string token, string noteId, AddAttachmentDto input, bool metadataOnly = false)
         {
             if (input == null || string.IsNullOrWhiteSpace(input.CategoryId)
                 || string.IsNullOrWhiteSpace(input.ObjectPath)
@@ -197,118 +195,162 @@ namespace PikaNoteAPI.Domain
                 throw new ArgumentException("categoryId, objectPath, and displayName are required.");
             }
 
-            if (await GetNoteByIdAsUser(token, noteId) == null)
+            for (var attempt = 0; attempt < 4; attempt++)
             {
-                return null;
-            }
+                var snapshot = await _noteRepository.FindVersionedAsync(noteId);
+                if (snapshot == null) return null;
+                var (note, etag) = snapshot.Value;
+                await AuthorizeAttachmentNote(token, note);
+                ResolvedAttachmentDTO reference;
+                try
+                {
+                    reference = await ResolveAttachment(token, note.BucketId, input.CategoryId, input.ObjectPath);
+                }
+                catch (AttachmentRequestException exception) when (exception.Code == "object_not_found")
+                {
+                    throw new AttachmentRequestException(400, exception.Code, "The referenced object was not found.");
+                }
 
+                var attachments = note.Attachments ?? [];
+                foreach (var existing in attachments)
+                {
+                    EnsureAttachmentBucket(note, existing);
+                    var existingId = existing.ObjectId;
+                    if (existing.IdentityVersion != reference.IdentityVersion || string.IsNullOrEmpty(existing.ObjectId))
+                    {
+                        try
+                        {
+                            var resolved = await ResolveSavedAttachment(token, note.BucketId, existing.CategoryId, existing.ObjectPath);
+                            existingId = resolved.ObjectId;
+                        }
+                        catch (AttachmentRequestException exception) when (exception.Code == "object_not_found")
+                        {
+                            throw new AttachmentRequestException(409, "saved_object_unavailable",
+                                "An existing attachment no longer exists, so duplicates cannot be checked.");
+                        }
+                    }
+                    if (existingId == reference.ObjectId)
+                        return metadataOnly ? ToAttachmentMetadata(existing) : await ToAttachmentDto(token, existing);
+                }
+
+                var attachment = new NoteAttachment
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    BucketId = note.BucketId,
+                    CategoryId = input.CategoryId,
+                    ObjectPath = input.ObjectPath,
+                    ObjectId = reference.ObjectId,
+                    IdentityVersion = reference.IdentityVersion,
+                    DisplayName = input.DisplayName,
+                    ContentType = reference.ContentType ?? input.ContentType,
+                    Size = reference.Size ?? input.Size,
+                    LastModified = reference.LastModified ?? input.LastModified,
+                    AddedAt = DateTimeOffset.UtcNow
+                };
+                if (await _noteRepository.TryAddAttachmentAsync(noteId, etag, attachment, note.Attachments != null))
+                    return metadataOnly ? ToAttachmentMetadata(attachment) : await ToAttachmentDto(token, attachment);
+            }
+            throw new AttachmentRequestException(409, "write_conflict", "The note changed. Please retry adding the attachment.");
+        }
+
+        public async Task<AttachmentDTO?> GetAttachment(string token, string noteId, string attachmentId, bool initializeDownload = true)
+        {
             var note = await _noteRepository.FindByIdAsync(noteId);
-            if (note == null)
-            {
-                return null;
-            }
-
-            if (string.IsNullOrWhiteSpace(note.BucketId))
-            {
-                throw new InvalidOperationException("The note does not have a valid bucket.");
-            }
-
-            var download = await InitializeAttachmentDownload(
-                token, note.BucketId, input.CategoryId, input.ObjectPath);
-            if (download == null)
-            {
-                throw new ArgumentException("The referenced PikaCore object does not exist or is not accessible.");
-            }
-
-            var existing = (note.Attachments ?? [])
-                .FirstOrDefault(attachment =>
-                    attachment.BucketId == note.BucketId
-                    && attachment.CategoryId == input.CategoryId
-                    && (attachment.ObjectPath == input.ObjectPath
-                        || attachment.ObjectPath == _legacyAttachmentPathProtector.Protect(input.ObjectPath)));
-            if (existing != null)
-            {
-                return await ToAttachmentDto(token, existing);
-            }
-
-            var attachment = new NoteAttachment
-            {
-                Id = Guid.NewGuid().ToString(),
-                BucketId = note.BucketId,
-                CategoryId = input.CategoryId,
-                ObjectPath = input.ObjectPath,
-                DisplayName = input.DisplayName,
-                ContentType = download.ContentType ?? input.ContentType,
-                Size = download.Size ?? input.Size,
-                LastModified = download.LastModified ?? input.LastModified,
-                AddedAt = DateTimeOffset.UtcNow
-            };
-            note.AddAttachment(attachment);
-            await _noteRepository.UpdateAsync(noteId, note);
-            return await ToAttachmentDto(token, attachment);
+            if (note == null) return null;
+            await AuthorizeAttachmentNote(token, note);
+            var attachment = (note.Attachments ?? []).FirstOrDefault(item => item.Id == attachmentId);
+            if (attachment == null) return null;
+            EnsureAttachmentBucket(note, attachment);
+            return await ToAttachmentDto(token, attachment, initializeDownload);
         }
 
-        public async Task<AttachmentDTO?> GetAttachment(string token, string noteId, string attachmentId)
+        private async Task<AttachmentDTO> ToAttachmentDto(string token, NoteAttachment attachment, bool initializeDownload = true)
         {
-            var attachments = await GetAttachments(token, noteId);
-            return attachments?.FirstOrDefault(attachment => attachment.Id == attachmentId);
+            var reference = await ResolveSavedAttachment(token, attachment.BucketId, attachment.CategoryId, attachment.ObjectPath, initializeDownload);
+            var browserBase = _configuration["AttachmentStorage:BrowserBaseUrl"]?.TrimEnd('/');
+            if (!Uri.TryCreate(browserBase, UriKind.Absolute, out var browserUri)
+                || (browserUri.Scheme != Uri.UriSchemeHttps && browserUri.Scheme != Uri.UriSchemeHttp)
+                || !string.IsNullOrEmpty(browserUri.UserInfo)
+                || !string.IsNullOrEmpty(browserUri.Query)
+                || !string.IsNullOrEmpty(browserUri.Fragment))
+                throw new AttachmentRequestException(503, "browser_url_unavailable", "PikaCore browser is not configured.");
+            var result = ToAttachmentMetadata(attachment);
+            result.DownloadUrl = reference.DownloadUrl ?? string.Empty;
+            result.Status = reference.Status;
+            result.StatusUrl = reference.StatusUrl;
+            result.GoToUrl = $"{browserBase}/?bucketId={Uri.EscapeDataString(attachment.BucketId)}" +
+                             $"&categoryId={Uri.EscapeDataString(attachment.CategoryId)}";
+            return result;
         }
 
-        private async Task<AttachmentDTO> ToAttachmentDto(string token, NoteAttachment attachment)
+        private static AttachmentDTO ToAttachmentMetadata(NoteAttachment attachment) => new()
         {
-            var download = await InitializeAttachmentDownload(
-                token, attachment.BucketId, attachment.CategoryId, attachment.ObjectPath);
-            if (download == null)
-            {
-                throw new InvalidOperationException("The referenced PikaCore object is no longer accessible.");
-            }
+            Id = attachment.Id,
+            BucketId = attachment.BucketId,
+            CategoryId = attachment.CategoryId,
+            DisplayName = attachment.DisplayName,
+            ContentType = attachment.ContentType,
+            Size = attachment.Size,
+            LastModified = attachment.LastModified,
+            AddedAt = attachment.AddedAt
+        };
 
-            return new AttachmentDTO
-            {
-                Id = attachment.Id,
-                BucketId = attachment.BucketId,
-                CategoryId = attachment.CategoryId,
-                DisplayName = attachment.DisplayName,
-                ContentType = attachment.ContentType ?? download.ContentType,
-                Size = attachment.Size ?? download.Size,
-                LastModified = attachment.LastModified ?? download.LastModified,
-                AddedAt = attachment.AddedAt,
-                DownloadUrl = download.DownloadUrl,
-                GoToUrl = download.DownloadUrl.Replace("inline=false", "inline=true",
-                    StringComparison.Ordinal)
-            };
-        }
-
-        private async Task<AttachmentStorageDownloadDTO?> InitializeAttachmentDownload(
-            string token,
-            string bucketId,
-            string categoryId,
-            string objectPath)
+        private Task<ResolvedAttachmentDTO> ResolveAttachment(
+            string token, string bucketId, string categoryId, string objectPath, bool initializeDownload = false)
         {
-            var download = await _noteFileRepository.InitializeAttachmentDownload(
-                token, bucketId, categoryId, objectPath);
-            if (download != null)
-            {
-                return download;
-            }
-
             try
             {
-                var legacyObjectPath = _legacyAttachmentPathProtector.Unprotect(objectPath);
-                if (!string.Equals(legacyObjectPath, objectPath, StringComparison.Ordinal))
-                {
-                    return await _noteFileRepository.InitializeAttachmentDownload(
-                        token, bucketId, categoryId, legacyObjectPath);
-                }
+                objectPath = _legacyAttachmentPathProtector.Unprotect(objectPath);
             }
             catch (Exception exception) when (exception is ArgumentException
                 or FormatException
                 or System.Security.Cryptography.CryptographicException)
             {
-                // The path is canonical PikaCore data, not a legacy Pika Note value.
             }
+            return _noteFileRepository.ResolveAttachment(token, bucketId, categoryId, objectPath, initializeDownload);
+        }
 
-            return null;
+        private async Task<ResolvedAttachmentDTO> ResolveSavedAttachment(
+            string token, string bucketId, string categoryId, string objectPath, bool initializeDownload = false)
+        {
+            try
+            {
+                return await ResolveAttachment(token, bucketId, categoryId, objectPath, initializeDownload);
+            }
+            catch (AttachmentRequestException exception) when (exception.Code == "invalid_reference")
+            {
+                throw new AttachmentRequestException(409, "saved_reference_unavailable",
+                    "The saved attachment reference cannot be read. Check the original data-protection keys.");
+            }
+        }
+
+        private async Task AuthorizeAttachmentNote(string token, Note note)
+        {
+            if (!Guid.TryParse(note.Id, out var noteId) || !Guid.TryParse(note.BucketId, out var bucketId))
+                throw new AttachmentRequestException(400, "invalid_note_bucket", "The note does not have a valid bucket.");
+            if (_securityService == null)
+                throw new AttachmentRequestException(503, "authorization_unavailable", "Note authorization is unavailable.");
+            Dictionary<Guid, bool>? access;
+            try
+            {
+                access = await _securityService.HasNotesAccess(token, new Dictionary<Guid, Guid> { [noteId] = bucketId });
+            }
+            catch (Exception)
+            {
+                throw new AttachmentRequestException(503, "authorization_unavailable", "Note authorization is unavailable.");
+            }
+            if (access == null || !access.TryGetValue(noteId, out var allowed))
+                throw new AttachmentRequestException(503, "authorization_unavailable", "Note authorization is unavailable.");
+            if (!allowed)
+                throw new AttachmentRequestException(403, "user_bucket_denied", "You cannot access this note.");
+        }
+
+        private static void EnsureAttachmentBucket(Note note, NoteAttachment attachment)
+        {
+            if (!Guid.TryParse(note.BucketId, out var noteBucket)
+                || !Guid.TryParse(attachment.BucketId, out var attachmentBucket)
+                || noteBucket != attachmentBucket)
+                throw new AttachmentRequestException(403, "attachment_bucket_mismatch", "The attachment is not in the note's bucket.");
         }
     }
 }

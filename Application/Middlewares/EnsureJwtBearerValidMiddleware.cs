@@ -45,9 +45,20 @@ public class EnsureJwtBearerValidMiddleware
         }
 
         var handler = new JwtSecurityTokenHandler();
-        var jwst = handler.ReadToken(token) as JwtSecurityToken;
+        JwtSecurityToken? jwst;
+        try
+        {
+            jwst = handler.ReadToken(token) as JwtSecurityToken;
+            if (jwst == null) throw new ArgumentException("Invalid JWT");
+        }
+        catch (Exception ex) when (ex is ArgumentException or Microsoft.IdentityModel.Tokens.SecurityTokenException)
+        {
+            _logger.LogWarning("Token cannot be parsed, returning 401");
+            context.Response.StatusCode = 401;
+            return;
+        }
 
-        var expClaim = jwst!.Claims.FirstOrDefault(c => c.Type == "exp")?.Value;
+        var expClaim = jwst.Claims.FirstOrDefault(c => c.Type == "exp")?.Value;
         if (expClaim == null || !long.TryParse(expClaim, out var exp))
         {
             _logger.LogWarning("Token is invalid ('exp' claim), returning 401");

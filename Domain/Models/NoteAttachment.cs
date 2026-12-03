@@ -22,6 +22,14 @@ public sealed class NoteAttachment
     [JsonPropertyName("objectPath")]
     public string ObjectPath { get; set; } = string.Empty;
 
+    [JsonProperty(PropertyName = "objectId", NullValueHandling = NullValueHandling.Ignore)]
+    [JsonPropertyName("objectId")]
+    public string? ObjectId { get; set; }
+
+    [JsonProperty(PropertyName = "identityVersion", NullValueHandling = NullValueHandling.Ignore)]
+    [JsonPropertyName("identityVersion")]
+    public string? IdentityVersion { get; set; }
+
     [JsonProperty(PropertyName = "displayName")]
     [JsonPropertyName("displayName")]
     public string DisplayName { get; set; } = string.Empty;

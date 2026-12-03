@@ -136,10 +136,6 @@ public class SecurityController : Controller
         if (!long.TryParse(iatClaim, out long iat) || !long.TryParse(expClaim, out long exp))
         {
             _logger.LogWarning("Using fallback, because of: {IssuedAt}, {ExpiredAt} could not be parsed", iatClaim, expClaim);
-            _logger.LogWarning(
-                "TEMP JWT payload dump: {JwtPayload}",
-                JsonSerializer.Serialize(jwt.Payload)
-            );
             return fallback;
         }
 

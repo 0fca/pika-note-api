@@ -23,6 +23,7 @@
     </ItemGroup>
 
     <ItemGroup>
+        <Compile Remove="Tests/**/*.cs" />
         <_ContentIncludedByDefault Remove="ConsoleApp1\ConsoleApp1\obj\ConsoleApp1.csproj.nuget.dgspec.json" />
         <_ContentIncludedByDefault Remove="ConsoleApp1\ConsoleApp1\obj\project.assets.json" />
         <_ContentIncludedByDefault Remove="ConsoleApp1\ConsoleApp1\obj\project.packagespec.json" />

@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using OpenIddict.Client;
 
 namespace PikaNoteAPI.Infrastructure.Services.Security;
 
@@ -19,14 +20,17 @@ public class SecurityService : ISecurityService
     private readonly IConfiguration _configuration;
     private readonly CookieContainer _cookieContainer;
     private readonly ILogger<SecurityService> _logger;
+    private readonly OpenIddictClientService _openIddictClientService;
     
     public SecurityService(
         IConfiguration configuration,
-        ILogger<SecurityService> logger
+        ILogger<SecurityService> logger,
+        OpenIddictClientService openIddictClientService
         )
     {
         this._configuration = configuration;
         this._logger = logger;
+        this._openIddictClientService = openIddictClientService;
         this._cookieContainer = new CookieContainer();
         var handler = new HttpClientHandler() { CookieContainer = this._cookieContainer };
         this._http = new HttpClient(handler)
@@ -48,7 +52,12 @@ public class SecurityService : ISecurityService
             token,
             bids
         });
-        var response = await this._http.SendAsync(new HttpRequestMessage
+        var serviceToken = await _openIddictClientService.AuthenticateWithClientCredentialsAsync(
+            new OpenIddictClientModels.ClientCredentialsAuthenticationRequest { RegistrationId = "base" });
+        var cookies = new CookieContainer();
+        cookies.Add(_http.BaseAddress!, new Cookie(".AspNet.Identity", serviceToken.AccessToken, "/"));
+        using var http = new HttpClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false });
+        using var response = await http.SendAsync(new HttpRequestMessage
         {
             RequestUri = new Uri(_http.BaseAddress?.AbsoluteUri+"/NoteStorage/Security/ABAN"),
             Method = HttpMethod.Get,
@@ -86,52 +95,57 @@ public class SecurityService : ISecurityService
                 return TokenValidationResult.Failure();
             }
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            _logger.LogWarning(ex, "CheckTokenValidity: exception while parsing JWT");
+            _logger.LogWarning("CheckTokenValidity: failed to parse JWT");
             return TokenValidationResult.Failure();
         }
 
         try
         {
             var cookieContainer = new CookieContainer();
-            var httpHandler = new HttpClientHandler { CookieContainer = cookieContainer };
+            var httpHandler = new HttpClientHandler { CookieContainer = cookieContainer, AllowAutoRedirect = false };
             using var httpClient = new HttpClient(httpHandler)
             {
                 BaseAddress = new Uri(_configuration.GetConnectionString("PikaCore"))
             };
-            cookieContainer.Add(httpClient.BaseAddress!, new Cookie(".AspNet.Identity", identityCookie));
+            cookieContainer.Add(httpClient.BaseAddress!, new Cookie(".AspNet.Identity", identityCookie, "/"));
 
-            _logger.LogWarning("CheckTokenValidity: calling PikaCore Status endpoint at {BaseAddress}/Identity/Gateway/Status", httpClient.BaseAddress);
             var response = await httpClient.GetAsync("/Identity/Gateway/Status");
-            _logger.LogWarning("CheckTokenValidity: call returned {StatusCode}", (int)response.StatusCode);
 
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("CheckTokenValidity: PikaCore Status returned non-success status {StatusCode}", (int)response.StatusCode);
-                return TokenValidationResult.Failure();
+                return response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    ? TokenValidationResult.Failure()
+                    : TokenValidationResult.Unavailable();
             }
 
             var body = await response.Content.ReadAsStringAsync();
-            _logger.LogWarning("CheckTokenValidity: PikaCore Status response body: {Body}", body);
-            var doc = JsonDocument.Parse(body);
-            var isAuthenticated = doc.RootElement.TryGetProperty("isAuthenticated", out var authEl)
-                                  && (authEl.ValueKind == JsonValueKind.True || authEl.ValueKind == JsonValueKind.False)
-                                  && authEl.GetBoolean();
-            var hasUsername = doc.RootElement.TryGetProperty("username", out var userEl)
-                             && userEl.ValueKind == JsonValueKind.String
-                             && !string.IsNullOrEmpty(userEl.GetString());
-            if (!isAuthenticated || !hasUsername)
-            {
-                _logger.LogWarning("CheckTokenValidity: validation failed - isAuthenticated={IsAuthenticated}, hasUsername={HasUsername}", isAuthenticated, hasUsername);
-            }
-            return (isAuthenticated && hasUsername) ? TokenValidationResult.Success() : TokenValidationResult.Failure();
+            return ParseStatusResponse(body);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "CheckTokenValidity: exception during PikaCore Status call");
-            return TokenValidationResult.Failure();
+            return TokenValidationResult.Unavailable();
         }
+    }
+
+    internal static TokenValidationResult ParseStatusResponse(string body)
+    {
+        using var doc = JsonDocument.Parse(body);
+        var root = doc.RootElement;
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("isAuthenticated", out var auth)
+            || auth.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
+            || !root.TryGetProperty("username", out var username)
+            || username.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+            return TokenValidationResult.Unavailable();
+        if (!auth.GetBoolean())
+            return TokenValidationResult.Failure();
+        return username.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(username.GetString())
+            ? TokenValidationResult.Success()
+            : TokenValidationResult.Unavailable();
     }
 
     public async Task<TokenValidationResult> RefreshTokenAsync(string? identityCookie, string? refreshCookie)
