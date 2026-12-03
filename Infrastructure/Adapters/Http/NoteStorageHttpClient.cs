@@ -122,7 +122,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
     public async Task<StorageObjectInfoDTO?> GetObjectInfo(string token, string bucketId, string categoryId, string objectName)
     {
         var http = await this.CreateAuthenticatedClient();
-        var requestUri = $"{http.BaseAddress?.AbsoluteUri.TrimEnd('/')}/Api/v1/Storage/ObjectInfo/" +
+        var requestUri = $"{http.BaseAddress?.AbsoluteUri.TrimEnd('/')}/Storage/ObjectInfo/" +
                          $"{Uri.EscapeDataString(bucketId)}/{Uri.EscapeDataString(categoryId)}/{Uri.EscapeDataString(objectName)}" +
                          $"?token={Uri.EscapeDataString(token)}";
         var response = await http.GetAsync(requestUri);
@@ -166,7 +166,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         string objectPath)
     {
         var http = await this.CreateAuthenticatedClient();
-        var requestUri = $"{http.BaseAddress?.AbsoluteUri.TrimEnd('/')}/Api/v1/AttachmentStorage/InitializeDownload" +
+        var requestUri = $"{http.BaseAddress?.AbsoluteUri.TrimEnd('/')}/AttachmentStorage/InitializeDownload" +
                          $"?bucketId={Uri.EscapeDataString(bucketId)}" +
                          $"&categoryId={Uri.EscapeDataString(categoryId)}" +
                          $"&objectPath={Uri.EscapeDataString(objectPath)}" +

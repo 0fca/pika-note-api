@@ -9,6 +9,7 @@ using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Exceptions;
 using PikaNoteAPI.Infrastructure.Adapters.Http;
+using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
 using PikaNoteAPI.Infrastructure.Adapters.Http.Repositories;
 using PikaNoteAPI.Infrastructure.Services.Security;
 
@@ -18,7 +19,7 @@ namespace PikaNoteAPI.Domain
     {
         private readonly NoteRepository _noteRepository;
         private readonly NoteFileRepository _noteFileRepository;
-        private readonly IDataProtector _attachmentPathProtector;
+        private readonly IDataProtector _legacyAttachmentPathProtector;
         private ISecurityService? _securityService;
         public Notes(NoteRepository noteRepository, 
                     NoteFileRepository noteFileRepository,
@@ -27,7 +28,7 @@ namespace PikaNoteAPI.Domain
         {
             this._noteRepository = noteRepository;
             this._noteFileRepository = noteFileRepository;
-            this._attachmentPathProtector =
+            this._legacyAttachmentPathProtector =
                 dataProtectionProvider.CreateProtector("PikaNote.Attachments.ObjectPath.v1");
         }
 
@@ -212,11 +213,8 @@ namespace PikaNoteAPI.Domain
                 throw new InvalidOperationException("The note does not have a valid bucket.");
             }
 
-            var download = await _noteFileRepository.InitializeAttachmentDownload(
-                token,
-                note.BucketId,
-                input.CategoryId,
-                input.ObjectPath);
+            var download = await InitializeAttachmentDownload(
+                token, note.BucketId, input.CategoryId, input.ObjectPath);
             if (download == null)
             {
                 throw new ArgumentException("The referenced PikaCore object does not exist or is not accessible.");
@@ -226,7 +224,8 @@ namespace PikaNoteAPI.Domain
                 .FirstOrDefault(attachment =>
                     attachment.BucketId == note.BucketId
                     && attachment.CategoryId == input.CategoryId
-                    && attachment.ObjectPath == input.ObjectPath);
+                    && (attachment.ObjectPath == input.ObjectPath
+                        || attachment.ObjectPath == _legacyAttachmentPathProtector.Protect(input.ObjectPath)));
             if (existing != null)
             {
                 return await ToAttachmentDto(token, existing);
@@ -257,9 +256,8 @@ namespace PikaNoteAPI.Domain
 
         private async Task<AttachmentDTO> ToAttachmentDto(string token, NoteAttachment attachment)
         {
-            var objectPath = _attachmentPathProtector.Unprotect(attachment.ObjectPath);
-            var download = await _noteFileRepository.InitializeAttachmentDownload(
-                token, attachment.BucketId, attachment.CategoryId, objectPath);
+            var download = await InitializeAttachmentDownload(
+                token, attachment.BucketId, attachment.CategoryId, attachment.ObjectPath);
             if (download == null)
             {
                 throw new InvalidOperationException("The referenced PikaCore object is no longer accessible.");
@@ -279,6 +277,38 @@ namespace PikaNoteAPI.Domain
                 GoToUrl = download.DownloadUrl.Replace("inline=false", "inline=true",
                     StringComparison.Ordinal)
             };
+        }
+
+        private async Task<AttachmentStorageDownloadDTO?> InitializeAttachmentDownload(
+            string token,
+            string bucketId,
+            string categoryId,
+            string objectPath)
+        {
+            var download = await _noteFileRepository.InitializeAttachmentDownload(
+                token, bucketId, categoryId, objectPath);
+            if (download != null)
+            {
+                return download;
+            }
+
+            try
+            {
+                var legacyObjectPath = _legacyAttachmentPathProtector.Unprotect(objectPath);
+                if (!string.Equals(legacyObjectPath, objectPath, StringComparison.Ordinal))
+                {
+                    return await _noteFileRepository.InitializeAttachmentDownload(
+                        token, bucketId, categoryId, legacyObjectPath);
+                }
+            }
+            catch (Exception exception) when (exception is ArgumentException
+                or FormatException
+                or System.Security.Cryptography.CryptographicException)
+            {
+                // The path is canonical PikaCore data, not a legacy Pika Note value.
+            }
+
+            return null;
         }
     }
 }
