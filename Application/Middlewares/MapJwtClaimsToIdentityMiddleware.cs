@@ -25,25 +25,45 @@ public class MapJwtClaimsToIdentityMiddleware
         var token = context.Request.Cookies[".AspNet.Identity"];
         if (string.IsNullOrEmpty(token))
         {
-            context.User.AddClaim(ClaimTypes.Role, RoleString.User);
+            context.User.AddIdentity(new ClaimsIdentity(
+                new[] { new Claim(ClaimTypes.Role, RoleString.User) },
+                authenticationType: "CookieToken",
+                nameType: ClaimTypes.Name,
+                roleType: ClaimTypes.Role));
             await _next(context);
             return;
         }
+
         var handler = new JwtSecurityTokenHandler();
-        var jsonToken = handler.ReadToken(token);
-        var jwst = jsonToken as JwtSecurityToken;
-        jwst!.Claims.ToList().ForEach(c =>
+        var jwt = handler.ReadJwtToken(token);
+        var claims = new List<Claim>();
+
+        foreach (var claim in jwt.Claims)
         {
-            if (c.Type is not (KeycloakClaimTypes.Roles or KeycloakClaimTypes.RealmAccess)) return;
-            var roleClaimTypeName = context.User.Identities.First().RoleClaimType;
-            const string roleClaimStandardName = ClaimTypes.Role;
-            var roles = JsonSerializer.Deserialize<Dictionary<string, IList<string>>>(c.Value)["roles"];
-            foreach (var role in roles)
+            if (claim.Type is KeycloakClaimTypes.Roles or KeycloakClaimTypes.RealmAccess)
             {
-                context.User.AddClaim(roleClaimTypeName, role);
-                context.User.AddClaim(roleClaimStandardName, role);
+                var roleContainer = JsonSerializer.Deserialize<Dictionary<string, IList<string>>>(claim.Value);
+                if (roleContainer?.TryGetValue("roles", out var roles) != true)
+                {
+                    continue;
+                }
+
+                foreach (var role in roles)
+                {
+                    claims.Add(new Claim(ClaimTypes.Role, role));
+                }
             }
-        });
+            else
+            {
+                claims.Add(claim);
+            }
+        }
+
+        context.User.AddIdentity(new ClaimsIdentity(
+            claims,
+            authenticationType: "Bearer",
+            nameType: ClaimTypes.Name,
+            roleType: ClaimTypes.Role));
         await _next(context);
     }
 }
