@@ -222,12 +222,11 @@ namespace PikaNoteAPI.Domain
                 throw new ArgumentException("The referenced PikaCore object does not exist or is not accessible.");
             }
 
-            var protectedObjectPath = _attachmentPathProtector.Protect(input.ObjectPath);
             var existing = (note.Attachments ?? [])
                 .FirstOrDefault(attachment =>
                     attachment.BucketId == note.BucketId
                     && attachment.CategoryId == input.CategoryId
-                    && attachment.ObjectPath == protectedObjectPath);
+                    && attachment.ObjectPath == input.ObjectPath);
             if (existing != null)
             {
                 return await ToAttachmentDto(token, existing);
@@ -238,7 +237,7 @@ namespace PikaNoteAPI.Domain
                 Id = Guid.NewGuid().ToString(),
                 BucketId = note.BucketId,
                 CategoryId = input.CategoryId,
-                ObjectPath = protectedObjectPath,
+                ObjectPath = input.ObjectPath,
                 DisplayName = input.DisplayName,
                 ContentType = download.ContentType ?? input.ContentType,
                 Size = download.Size ?? input.Size,
