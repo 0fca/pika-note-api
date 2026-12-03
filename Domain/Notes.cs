@@ -203,6 +203,7 @@ namespace PikaNoteAPI.Domain
             }
 
             var objectInfo = await _noteFileRepository.GetObjectInfo(
+                token,
                 note.BucketId,
                 input.CategoryId,
                 input.ObjectPath);

@@ -43,9 +43,14 @@ public sealed class AttachmentController(INotes notes) : ControllerBase
             return Unauthorized();
         }
 
+        if (input == null)
+        {
+            return BadRequest(new ApiResponse { Success = false, Message = "Attachment payload is required." });
+        }
+
         try
         {
-            var attachment = await notes.AddAttachment(token, noteId, input!);
+            var attachment = await notes.AddAttachment(token, noteId, input);
             return attachment == null
                 ? NotFound()
                 : Created($"/notes/{noteId}/attachments/{attachment.Id}",

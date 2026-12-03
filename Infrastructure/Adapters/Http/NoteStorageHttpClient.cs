@@ -115,15 +115,23 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         }
     }
 
-    public async Task<StorageObjectInfoDTO?> GetObjectInfo(string bucketId, string categoryId, string objectName)
+    public async Task<StorageObjectInfoDTO?> GetObjectInfo(string token, string bucketId, string categoryId, string objectName)
     {
         var http = await this.CreateAuthenticatedClient();
         var requestUri = $"{http.BaseAddress?.AbsoluteUri.TrimEnd('/')}/Api/v1/Storage/ObjectInfo/" +
-                         $"{Uri.EscapeDataString(bucketId)}/{Uri.EscapeDataString(categoryId)}/{Uri.EscapeDataString(objectName)}";
+                         $"{Uri.EscapeDataString(bucketId)}/{Uri.EscapeDataString(categoryId)}/{Uri.EscapeDataString(objectName)}" +
+                         $"?token={Uri.EscapeDataString(token)}";
         var response = await http.GetAsync(requestUri);
-        if (response.StatusCode == HttpStatusCode.NotFound)
+        if (response.StatusCode == HttpStatusCode.BadRequest
+            || response.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
+        }
+        if (response.StatusCode == HttpStatusCode.Unauthorized
+            || response.StatusCode == HttpStatusCode.Forbidden)
+        {
+            throw new AuthenticationException(
+                $"PikaCore rejected object metadata access ({(int)response.StatusCode} {response.StatusCode}).");
         }
 
         try

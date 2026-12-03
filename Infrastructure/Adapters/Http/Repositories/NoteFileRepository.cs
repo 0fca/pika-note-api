@@ -41,9 +41,9 @@ public class NoteFileRepository
         return await this._noteStorageHttpClient.UpdateNoteObject(token, objectName, bucketId, humanName,content);
     }
 
-    public async Task<StorageObjectInfoDTO?> GetObjectInfo(string bucketId, string categoryId, string objectName)
+    public async Task<StorageObjectInfoDTO?> GetObjectInfo(string token, string bucketId, string categoryId, string objectName)
     {
-        return await this._noteStorageHttpClient.GetObjectInfo(bucketId, categoryId, objectName);
+        return await this._noteStorageHttpClient.GetObjectInfo(token, bucketId, categoryId, objectName);
     }
 
     public void ConfigureNoteStorageHttpClient(NoteStorageHttpClient noteStorageHttpClient)
