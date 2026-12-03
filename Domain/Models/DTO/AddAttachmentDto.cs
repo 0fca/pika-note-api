@@ -5,9 +5,6 @@ namespace PikaNoteAPI.Domain.Models.DTO;
 
 public sealed class AddAttachmentDto
 {
-    [JsonProperty(PropertyName = "bucketId")]
-    public string BucketId { get; set; } = string.Empty;
-
     [JsonProperty(PropertyName = "categoryId")]
     public string CategoryId { get; set; } = string.Empty;
 

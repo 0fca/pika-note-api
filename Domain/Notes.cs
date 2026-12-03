@@ -179,12 +179,11 @@ namespace PikaNoteAPI.Domain
 
         public async Task<AttachmentDTO?> AddAttachment(string token, string noteId, AddAttachmentDto input)
         {
-            if (input == null || string.IsNullOrWhiteSpace(input.BucketId)
-                || string.IsNullOrWhiteSpace(input.CategoryId)
+            if (input == null || string.IsNullOrWhiteSpace(input.CategoryId)
                 || string.IsNullOrWhiteSpace(input.ObjectPath)
                 || string.IsNullOrWhiteSpace(input.DisplayName))
             {
-                throw new ArgumentException("bucketId, categoryId, objectPath, and displayName are required.");
+                throw new ArgumentException("categoryId, objectPath, and displayName are required.");
             }
 
             if (await GetNoteByIdAsUser(token, noteId) == null)
@@ -198,9 +197,23 @@ namespace PikaNoteAPI.Domain
                 return null;
             }
 
+            if (string.IsNullOrWhiteSpace(note.BucketId))
+            {
+                throw new InvalidOperationException("The note does not have a valid bucket.");
+            }
+
+            var objectInfo = await _noteFileRepository.GetObjectInfo(
+                note.BucketId,
+                input.CategoryId,
+                input.ObjectPath);
+            if (objectInfo == null)
+            {
+                throw new ArgumentException("The referenced PikaCore object does not exist or is not accessible.");
+            }
+
             var existing = (note.Attachments ?? [])
                 .FirstOrDefault(attachment =>
-                    attachment.BucketId == input.BucketId
+                    attachment.BucketId == note.BucketId
                     && attachment.CategoryId == input.CategoryId
                     && attachment.ObjectPath == input.ObjectPath);
             if (existing != null)
@@ -211,13 +224,13 @@ namespace PikaNoteAPI.Domain
             var attachment = new NoteAttachment
             {
                 Id = Guid.NewGuid().ToString(),
-                BucketId = input.BucketId,
+                BucketId = note.BucketId,
                 CategoryId = input.CategoryId,
                 ObjectPath = input.ObjectPath,
                 DisplayName = input.DisplayName,
-                ContentType = input.ContentType,
-                Size = input.Size,
-                LastModified = input.LastModified,
+                ContentType = objectInfo.ContentType ?? input.ContentType,
+                Size = objectInfo.Size ?? input.Size,
+                LastModified = objectInfo.LastModified ?? input.LastModified,
                 AddedAt = DateTimeOffset.UtcNow
             };
             note.AddAttachment(attachment);

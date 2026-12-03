@@ -55,6 +55,10 @@ public sealed class AttachmentController(INotes notes) : ControllerBase
         {
             return BadRequest(new ApiResponse { Success = false, Message = exception.Message });
         }
+        catch (InvalidOperationException exception)
+        {
+            return BadRequest(new ApiResponse { Success = false, Message = exception.Message });
+        }
         catch (AuthenticationException)
         {
             return Unauthorized();

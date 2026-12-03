@@ -115,6 +115,29 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         }
     }
 
+    public async Task<StorageObjectInfoDTO?> GetObjectInfo(string bucketId, string categoryId, string objectName)
+    {
+        var http = await this.CreateAuthenticatedClient();
+        var requestUri = $"{http.BaseAddress?.AbsoluteUri.TrimEnd('/')}/Api/v1/Storage/ObjectInfo/" +
+                         $"{Uri.EscapeDataString(bucketId)}/{Uri.EscapeDataString(categoryId)}/{Uri.EscapeDataString(objectName)}";
+        var response = await http.GetAsync(requestUri);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        try
+        {
+            response.EnsureSuccessStatusCode();
+            await using var content = await response.Content.ReadAsStreamAsync();
+            return await JsonSerializer.DeserializeAsync<StorageObjectInfoDTO>(content);
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Redirect)
+        {
+            throw new AuthenticationException("It appears that core system could not authenticate us");
+        }
+    }
+
     public async Task<List<BucketDescriptorDTO>?> GetBuckets(string token)
     {
         var http = await this.CreateAuthenticatedClient();
