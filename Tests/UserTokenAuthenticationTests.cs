@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Reflection;
@@ -12,10 +13,14 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using OpenIddict.Validation.SystemNetHttp;
+using OpenIddict.Client;
+using OpenIddict.Client.SystemNetHttp;
+using OpenIddict.Abstractions;
 using PikaNoteAPI.Application.Controllers;
 using PikaNoteAPI.Application.Extensions;
 using PikaNoteAPI.Application.Middlewares;
@@ -77,6 +82,131 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
         using var response = await fixture.Client.SendAsync(request);
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
         Assert.Contains("real-note-cookie", fixture.ForwardedTokens);
+    }
+
+    [Fact]
+    public async Task ServiceClientCredentialsStillWorkAlongsideUserIntrospection()
+    {
+        using var userResponse = await fixture.Send("/protected", "active");
+        Assert.Equal(HttpStatusCode.OK, userResponse.StatusCode);
+        var client = fixture.ApiServices.GetRequiredService<OpenIddictClientService>();
+        var token = await client.AuthenticateWithClientCredentialsAsync(
+            new OpenIddictClientModels.ClientCredentialsAuthenticationRequest { RegistrationId = "base" });
+        Assert.Equal(fixture.ServiceToken, token.AccessToken);
+        Assert.Contains("/token", fixture.Requests);
+    }
+
+    [Fact]
+    public async Task AuthenticationOnlyCredentialsSupportIntrospectionAndStorageService()
+    {
+        await using var api = await fixture.CreateApiAsync(additionalSettings: new Dictionary<string, string?>
+        {
+            ["ClientId"] = null,
+            ["ClientSecret"] = null,
+            ["Authentication:ClientId"] = "test-client",
+            ["Authentication:ClientSecret"] = Fixture.ClientSecret
+        });
+        using var http = Fixture.CreateClient(api);
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/protected");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "active");
+        using var response = await http.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var client = api.Services.GetRequiredService<OpenIddictClientService>();
+        var token = await client.AuthenticateWithClientCredentialsAsync(
+            new OpenIddictClientModels.ClientCredentialsAuthenticationRequest { RegistrationId = "base" });
+        Assert.Equal(fixture.ServiceToken, token.AccessToken);
+    }
+
+    [Fact]
+    public async Task ExplicitServiceCredentialsRemainIndependentOfIntrospectionCredentials()
+    {
+        await using var api = await fixture.CreateApiAsync(additionalSettings: new Dictionary<string, string?>
+        {
+            ["Authentication:ClientId"] = "another-introspection-client",
+            ["Authentication:ClientSecret"] = "another-introspection-secret"
+        });
+        var client = api.Services.GetRequiredService<OpenIddictClientService>();
+        var token = await client.AuthenticateWithClientCredentialsAsync(
+            new OpenIddictClientModels.ClientCredentialsAuthenticationRequest { RegistrationId = "base" });
+        Assert.Equal(fixture.ServiceToken, token.AccessToken);
+    }
+
+    [Fact]
+    public async Task PartialServiceCredentialsAreNotCombinedWithIntrospectionCredentials()
+    {
+        await using var api = await fixture.CreateApiAsync(additionalSettings: new Dictionary<string, string?>
+        {
+            ["ClientId"] = "test-client",
+            ["ClientSecret"] = null,
+            ["Authentication:ClientId"] = "test-client",
+            ["Authentication:ClientSecret"] = Fixture.ClientSecret
+        });
+        var client = api.Services.GetRequiredService<OpenIddictClientService>();
+        await Assert.ThrowsAsync<OpenIddictExceptions.ProtocolException>(async () =>
+            await client.AuthenticateWithClientCredentialsAsync(
+                new OpenIddictClientModels.ClientCredentialsAuthenticationRequest { RegistrationId = "base" }));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task StorageInitializationReportsServiceCredentialFailureWithoutLeakingSecrets(bool valid, bool authenticationOnly)
+    {
+        await using var api = await fixture.CreateApiAsync(
+            valid ? null : "ClientSecret", valid ? null : "rejected-service-secret",
+            additionalSettings: authenticationOnly ? new Dictionary<string, string?>
+            {
+                ["ClientId"] = null,
+                ["ClientSecret"] = null,
+                ["Authentication:ClientId"] = "test-client",
+                ["Authentication:ClientSecret"] = Fixture.ClientSecret
+            } : null);
+        var client = api.Services.GetRequiredService<OpenIddictClientService>();
+        var cache = api.Services.GetRequiredService<IDistributedCache>();
+        var logger = new CapturingLogger<NoteFileStorageSecurity>();
+        var security = DispatchProxy.Create<ISecurityService, NotesProxy>();
+        var configuredToken = "";
+        ((NotesProxy)(object)security).Handler = (method, args) =>
+        {
+            Assert.Equal(nameof(ISecurityService.ConfigureAccessToken), method.Name);
+            configuredToken = (string)args![0]!;
+            return Task.CompletedTask;
+        };
+        var notes = new StorageSecurityNotes();
+        var invoked = false;
+        var middleware = new NoteFileStorageSecurity(notes, security, client, cache, logger,
+            api.Services.GetRequiredService<IConfiguration>(),
+            _ => { invoked = true; return Task.CompletedTask; });
+        var context = new DefaultHttpContext { TraceIdentifier = "storage-auth-test" };
+
+        await middleware.InvokeAsync(context);
+
+        if (valid)
+        {
+            Assert.True(invoked);
+            Assert.True(notes.HasSecurityConfigured());
+            Assert.Equal(fixture.ServiceToken, configuredToken);
+        }
+        else
+        {
+            Assert.False(invoked);
+            Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);
+            Assert.Equal(context.TraceIdentifier, context.Response.Headers["X-Pika-Auth-Diagnostic-Id"].ToString());
+            Assert.Contains(logger.Messages, message =>
+                message.Contains("TraceId=storage-auth-test") && message.Contains("Error=invalid_client"));
+            Assert.DoesNotContain(logger.Messages, message =>
+                message.Contains("rejected-service-secret") || message.Contains("private-token-endpoint-description"));
+        }
+    }
+
+    private sealed class StorageSecurityNotes : FailingNotes
+    {
+        private bool _configured;
+        public StorageSecurityNotes() : base(503) { }
+        public override bool HasSecurityConfigured() => _configured;
+        public override void ConfigureSecurityService(ISecurityService securityService) => _configured = true;
     }
 
     [Fact]
@@ -321,6 +451,8 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
     public sealed class Fixture : IAsyncLifetime
     {
         public const string ClientSecret = "test-introspection-secret";
+        public string ServiceToken { get; } = new JwtSecurityTokenHandler().WriteToken(
+            new JwtSecurityToken(expires: DateTime.UtcNow.AddMinutes(5)));
         private readonly X509Certificate2 _certificate = CreateCertificate();
         private WebApplication _identity = null!;
         private WebApplication _api = null!;
@@ -332,6 +464,7 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
         public ConcurrentQueue<string> Logs { get; } = new();
         public ConcurrentQueue<(string Category, LogLevel Level, string Message)> LogEntries { get; } = new();
         public HttpClient Client { get; private set; } = null!;
+        public IServiceProvider ApiServices => _api.Services;
 
         public async Task InitializeAsync()
         {
@@ -353,6 +486,9 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
                 issuer = _issuer,
                 introspection_endpoint = _issuer + "introspect",
                 introspection_endpoint_auth_methods_supported = new[] { "client_secret_post" },
+                token_endpoint = _issuer + "token",
+                token_endpoint_auth_methods_supported = new[] { "client_secret_post" },
+                grant_types_supported = new[] { "client_credentials" },
                 jwks_uri = _issuer + "keys"
             }));
             _identity.MapGet("/keys", () =>
@@ -368,6 +504,14 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
                 } } });
             });
             _identity.MapPost("/introspect", (Func<HttpContext, Task<IResult>>)Introspect);
+            _identity.MapPost("/token", async (HttpContext context) =>
+            {
+                var form = await context.Request.ReadFormAsync();
+                if (form["client_id"] != "test-client" || form["client_secret"] != ClientSecret
+                    || form["grant_type"] != "client_credentials")
+                    return Results.Json(new { error = "invalid_client", error_description = "private-token-endpoint-description" }, statusCode: 401);
+                return Results.Json(new { access_token = ServiceToken, token_type = "Bearer", expires_in = 300 });
+            });
             await _identity.StartAsync();
             _issuer = Address(_identity) + "/";
 
@@ -376,7 +520,8 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
         }
 
         public async Task<WebApplication> CreateApiAsync(
-            string? overrideKey = null, string? overrideValue = null, bool enableOpenIddictTrace = false)
+            string? overrideKey = null, string? overrideValue = null, bool enableOpenIddictTrace = false,
+            Dictionary<string, string?>? additionalSettings = null)
         {
             var apiBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -393,8 +538,11 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
                 ["Authentication:Audience"] = "test-api"
             };
             if (overrideKey is not null) settings[overrideKey] = overrideValue;
-            var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-            new Startup(configuration).ConfigureServices(apiBuilder.Services);
+            if (additionalSettings is not null)
+                foreach (var (key, value) in additionalSettings)
+                    settings[key] = value;
+            apiBuilder.Configuration.AddInMemoryCollection(settings);
+            new Startup(apiBuilder.Configuration).ConfigureServices(apiBuilder.Services);
             apiBuilder.Services.AddControllers().AddApplicationPart(typeof(NotesController).Assembly);
             apiBuilder.Services.AddSingleton<INotes>(new CapturingNotes(ForwardedTokens));
             apiBuilder.Services.AddSingleton(DispatchProxy.Create<IBuckets, NotesProxy>());
@@ -402,6 +550,10 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
                 apiBuilder.Logging.AddFilter("OpenIddict", LogLevel.Trace);
             apiBuilder.Services.Configure<OpenIddictValidationSystemNetHttpOptions>(options =>
                 options.HttpClientHandlerActions.Add(handler =>
+                    handler.ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
+                        certificate is not null && certificate.RawData.AsSpan().SequenceEqual(_certificate.RawData)));
+            apiBuilder.Services.Configure<OpenIddictClientSystemNetHttpOptions>(options =>
+                options.HttpClientHandlerActions.Add((_, handler) =>
                     handler.ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
                         certificate is not null && certificate.RawData.AsSpan().SequenceEqual(_certificate.RawData)));
             var api = apiBuilder.Build();

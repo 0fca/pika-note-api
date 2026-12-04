@@ -38,6 +38,20 @@ The client must be permitted to introspect the user tokens issued by the realm.
 Use the same configured audience for PikaCore's validation if it validates
 these user tokens.
 
+The note storage service obtains a separate client-credentials token. When
+neither top-level `ClientId` nor `ClientSecret` is configured, it uses
+`Authentication:ClientId` and `Authentication:ClientSecret`. Configure both
+top-level settings to use a separate service client; a partial pair is not
+combined with the `Authentication` settings. For the shared client, remove
+the top-level values from all configuration sources, including any
+`appsettings` files copied into the container. Its Keycloak client must
+have service accounts enabled and the service account must have PikaCore's
+`ServiceRole`. If the Keycloak token endpoint responds with 401, verify the
+selected client ID and secret against that client; successful user-token
+introspection does not verify the storage service credentials. The Note API
+returns 503 for this service-authentication failure and logs a trace ID and
+sanitized error code without the credentials or provider description.
+
 The `.AspNet.Identity` cookie takes precedence over a bearer header; a
 bearer-only request is also supported. Each protected request is independently
 introspected; there is no user-token result cache. Missing, invalid, expired,

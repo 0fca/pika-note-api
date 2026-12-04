@@ -161,8 +161,8 @@ public class FailingNotes(int status) : INotes
     public virtual Task<NoteDTO?> GetNoteByIdAsUser(string token, string id) => throw new NotSupportedException();
     public Task<IList<NoteDocument>> GetNotesAsUser(string token, string bucketId, int offset, int pageSize, int order) => throw new NotSupportedException();
     public Task<IList<NoteDocument>> SearchNotes(string token, string bucketId, string query, int maxResults = 20, int page = 1) => throw new NotSupportedException();
-    public bool HasSecurityConfigured() => throw new NotSupportedException();
-    public void ConfigureSecurityService(ISecurityService securityService) => throw new NotSupportedException();
+    public virtual bool HasSecurityConfigured() => throw new NotSupportedException();
+    public virtual void ConfigureSecurityService(ISecurityService securityService) => throw new NotSupportedException();
     public void ConfigureNoteStorageHttpClient(NoteStorageHttpClient client) => throw new NotSupportedException();
 }
 

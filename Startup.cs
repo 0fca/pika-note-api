@@ -80,6 +80,7 @@ namespace PikaNoteAPI
 
             var validationSettings = new UserTokenValidationSettings(Configuration);
             services.AddSingleton(validationSettings);
+            var serviceClient = ServiceClientSettings.Resolve(Configuration);
             var clientIssuer = Uri.TryCreate(Configuration["Authority"], UriKind.Absolute, out var configuredIssuer)
                 ? configuredIssuer : new Uri("https://identity.invalid/");
             var openIddict = services.AddOpenIddict();
@@ -91,8 +92,8 @@ namespace PikaNoteAPI
                 o.AddRegistration(new OpenIddictClientRegistration
                 {
                     RegistrationId = "base",
-                    ClientId = Configuration["ClientId"],
-                    ClientSecret = Configuration["ClientSecret"],
+                    ClientId = serviceClient.ClientId,
+                    ClientSecret = serviceClient.ClientSecret,
                     Issuer = clientIssuer
                 });
             });

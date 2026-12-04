@@ -3,7 +3,9 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using OpenIddict.Abstractions;
 using OpenIddict.Client;
 using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Infrastructure.Services.Security;
@@ -18,6 +20,7 @@ public class NoteFileStorageSecurity
     private readonly INotes _notes;
     private readonly IDistributedCache _cache;
     private readonly ILogger<NoteFileStorageSecurity> _logger;
+    private readonly IConfiguration _configuration;
     
     public NoteFileStorageSecurity(
         INotes notes,
@@ -25,6 +28,7 @@ public class NoteFileStorageSecurity
         OpenIddictClientService openIddictClientService,
         IDistributedCache cache,
         ILogger<NoteFileStorageSecurity> logger,
+        IConfiguration configuration,
         RequestDelegate next)
     {
         this._securityService = securityService;
@@ -33,6 +37,7 @@ public class NoteFileStorageSecurity
         this._openIddictClientService = openIddictClientService;
         this._cache = cache;
         this._logger = logger;
+        this._configuration = configuration;
     }
     
     public async Task InvokeAsync(HttpContext context)
@@ -50,9 +55,34 @@ public class NoteFileStorageSecurity
                             RegistrationId = "base"
                         })).AccessToken;
                 }
-                catch (Exception)
+                catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
                 {
-                    _logger.LogWarning("Unable to authenticate the note storage service");
+                    throw;
+                }
+                catch (Exception exception)
+                {
+                    var error = exception is OpenIddictExceptions.ProtocolException protocolException
+                        ? protocolException.Error switch
+                        {
+                            "invalid_client" => "invalid_client",
+                            "unauthorized_client" => "unauthorized_client",
+                            "invalid_request" => "invalid_request",
+                            "invalid_scope" => "invalid_scope",
+                            "unsupported_grant_type" => "unsupported_grant_type",
+                            "server_error" => "server_error",
+                            "temporarily_unavailable" => "temporarily_unavailable",
+                            _ => "other"
+                        }
+                        : "not_protocol_error";
+                    var serviceClientId = ServiceClientSettings.Resolve(_configuration).ClientId;
+                    var introspectionClientId = _configuration["Authentication:ClientId"] ?? _configuration["ClientId"];
+                    _logger.LogWarning(
+                        "Unable to authenticate the note storage service: TraceId={TraceId}, FailureType={FailureType}, Error={Error}, ServiceClientIdConfigured={ServiceClientIdConfigured}, MatchesIntrospectionClientId={MatchesIntrospectionClientId}",
+                        context.TraceIdentifier, exception.GetType().Name, error,
+                        !string.IsNullOrWhiteSpace(serviceClientId),
+                        !string.IsNullOrWhiteSpace(serviceClientId)
+                            && string.Equals(serviceClientId, introspectionClientId, StringComparison.Ordinal));
+                    context.Response.Headers["X-Pika-Auth-Diagnostic-Id"] = context.TraceIdentifier;
                     context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                     return;
                 }
