@@ -55,7 +55,7 @@ public sealed class AttachmentController(
 
         if (input == null)
         {
-            logger.LogWarning("Attachment add rejected with 400: empty payload for note {NoteId}", noteId);
+            logger.LogWarning("Attachment add rejected with 400: empty payload");
             return BadRequest(new ApiResponse { Success = false, Message = "Attachment payload is required." });
         }
 
@@ -70,9 +70,8 @@ public sealed class AttachmentController(
         catch (ArgumentException exception)
         {
             logger.LogWarning(
-                "Attachment add rejected with 400 for note {NoteId}: {Message}",
-                noteId,
-                exception.Message);
+                "Attachment add rejected with 400 ({FailureType})",
+                exception.GetType().Name);
             return BadRequest(new ApiResponse { Success = false, Message = exception.Message });
         }
         catch (AttachmentRequestException exception)

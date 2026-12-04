@@ -210,7 +210,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
                 catch (JsonException) { }
 
                 _logger.LogWarning("PikaCore attachment resolution failed with {StatusCode}, code {Code}",
-                    (int)response.StatusCode, code ?? "unknown");
+                    (int)response.StatusCode, code is "invalid_user_token" or "user_bucket_denied" or "object_not_found" or "identity_unavailable" or "invalid_reference" ? code : "unknown");
                 throw (response.StatusCode, code) switch
                 {
                     (HttpStatusCode.Unauthorized, "invalid_user_token") =>

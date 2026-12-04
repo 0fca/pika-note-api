@@ -86,7 +86,7 @@ namespace PikaNoteAPI.Domain
             }
             catch (Exception ex)
             {
-                Console.WriteLine(ex.Message);
+                Console.WriteLine($"Note update failed ({ex.GetType().Name})");
                 return false;
             }
         }

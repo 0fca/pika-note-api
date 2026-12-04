@@ -62,6 +62,12 @@ public class SecurityController : Controller
             return Unauthorized();
         }
 
+        if (_configuration.GetValue<bool>("Keycloak:Diagnostics:Enabled"))
+        {
+            TokenFingerprintDiagnostics.Log(_logger, "note.refresh.in.access", identityCookie, HttpContext.TraceIdentifier);
+            TokenFingerprintDiagnostics.Log(_logger, "note.refresh.in.refresh", refreshCookie, HttpContext.TraceIdentifier);
+        }
+
         var result = await _securityService.RefreshTokenAsync(identityCookie, refreshCookie);
         if (!result.IsValid)
         {
@@ -95,6 +101,11 @@ public class SecurityController : Controller
                 Domain = _configuration["CookieDomain"] ?? DefaultCookieDomain,
                 MaxAge = GetTokenLifetime(result.NewRefreshToken, RefreshMaxAgeSeconds) ?? DefaultRefreshMaxAge
             };
+            if (_configuration.GetValue<bool>("Keycloak:Diagnostics:Enabled"))
+            {
+                TokenFingerprintDiagnostics.Log(_logger, "note.cookie.issue.access", result.NewAccessToken, HttpContext.TraceIdentifier);
+                TokenFingerprintDiagnostics.Log(_logger, "note.cookie.issue.refresh", result.NewRefreshToken, HttpContext.TraceIdentifier);
+            }
             Response.Cookies.Append(".AspNet.Identity", result.NewAccessToken, cookieOptions);
             if (!string.IsNullOrEmpty(result.NewRefreshToken))
             {
@@ -127,7 +138,7 @@ public class SecurityController : Controller
         }
         catch (ArgumentException e)
         {
-            _logger.LogWarning("Using fallback, because of: {Exception}", e.Message);
+            _logger.LogWarning("Using fallback cookie lifetime: JWT parsing failed ({FailureType})", e.GetType().Name);
             return fallback;
         }
 
@@ -135,7 +146,7 @@ public class SecurityController : Controller
         var expClaim = jwt.Claims.FirstOrDefault(c => c.Type == "exp")?.Value;
         if (!long.TryParse(iatClaim, out long iat) || !long.TryParse(expClaim, out long exp))
         {
-            _logger.LogWarning("Using fallback, because of: {IssuedAt}, {ExpiredAt} could not be parsed", iatClaim, expClaim);
+            _logger.LogWarning("Using fallback cookie lifetime: iat or exp missing or invalid (HasIat={HasIat}, HasExp={HasExp})", iatClaim is not null, expClaim is not null);
             return fallback;
         }
 

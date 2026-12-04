@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
+using PikaNoteAPI.Infrastructure.Services.Security;
 using OpenIddict.Abstractions;
 using Pika.Domain.Security;
 using PikaNoteAPI.Application.Extensions.Enums;
@@ -68,6 +69,9 @@ public class MapJwtClaimsToIdentityMiddleware
             roleType: ClaimTypes.Role));
         var mappedRoles = claims.Where(claim => claim.Type == ClaimTypes.Role).Select(claim => claim.Value).ToList();
         context.Items[RoleDiagnosticsKey] = new RoleMappingDiagnostics(
+            TokenFingerprintDiagnostics.Fingerprint(token),
+            jwt.Payload.ContainsKey("iat"),
+            jwt.Payload.TryGetValue("typ", out var type) && type is string typ && typ is "Bearer" or "Refresh" or "Offline" ? typ : "other",
             jwt.Payload.ContainsKey("realm_access"),
             jwt.Payload.ContainsKey("aud"),
             jwt.Claims.Any(claim => claim.Type == KeycloakClaimTypes.RealmAccess),
@@ -80,5 +84,6 @@ public class MapJwtClaimsToIdentityMiddleware
 }
 
 internal sealed record RoleMappingDiagnostics(
+    string? Fingerprint, bool HasIat, string TokenType,
     bool RealmAccessInPayload, bool AudienceInPayload, bool RealmAccessPresent, bool RealmRolesPresent,
     bool RequiredRoleMapped, bool CaseInsensitiveRoleMapped);

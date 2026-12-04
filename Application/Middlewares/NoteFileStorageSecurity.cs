@@ -82,7 +82,7 @@ public class NoteFileStorageSecurity
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Failed to read cached service token, treating as expired.");
+            _logger.LogWarning("Failed to read cached service token ({FailureType}), treating as expired.", ex.GetType().Name);
             return true;
         }
     }

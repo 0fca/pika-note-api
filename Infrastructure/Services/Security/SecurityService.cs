@@ -126,7 +126,7 @@ public class SecurityService : ISecurityService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "CheckTokenValidity: exception during PikaCore Status call");
+            _logger.LogWarning("CheckTokenValidity: PikaCore Status call failed ({FailureType})", ex.GetType().Name);
             return TokenValidationResult.Unavailable();
         }
     }
@@ -171,7 +171,7 @@ public class SecurityService : ISecurityService
             cookieContainer.Add(httpClient.BaseAddress!, new Cookie(".AspNet.Identity.Refresh", refreshCookie));
 
             var refreshResponse = await httpClient.PostAsync("/Identity/Gateway/Refresh", null);
-            _logger.LogWarning("RefreshToken: Refresh call returned {StatusCode}", (int)refreshResponse.StatusCode);
+            _logger.LogDebug("RefreshToken: Refresh call returned {StatusCode}", (int)refreshResponse.StatusCode);
 
             if (!refreshResponse.IsSuccessStatusCode)
             {
@@ -199,7 +199,12 @@ public class SecurityService : ISecurityService
 
             if (!string.IsNullOrEmpty(newAccessToken))
             {
-                _logger.LogWarning("RefreshToken: Refresh succeeded, new tokens obtained from Set-Cookie headers");
+                if (_configuration.GetValue<bool>("Keycloak:Diagnostics:Enabled"))
+                {
+                    TokenFingerprintDiagnostics.Log(_logger, "note.core.response.access", newAccessToken);
+                    TokenFingerprintDiagnostics.Log(_logger, "note.core.response.refresh", newRefreshToken);
+                }
+                _logger.LogDebug("RefreshToken: Refresh succeeded, new tokens obtained from Set-Cookie headers");
                 return TokenValidationResult.Refreshed(newAccessToken, newRefreshToken);
             }
 
@@ -208,7 +213,7 @@ public class SecurityService : ISecurityService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "RefreshToken: exception during Refresh call");
+            _logger.LogWarning("RefreshToken: PikaCore Refresh call failed ({FailureType})", ex.GetType().Name);
             return TokenValidationResult.Failure();
         }
     }
