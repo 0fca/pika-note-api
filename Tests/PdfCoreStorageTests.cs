@@ -18,6 +18,7 @@ using OpenIddict.Validation;
 using Pika.Domain.Storage.Entity;
 using Pika.Domain.Storage.Entity.View;
 using PikaCore.Areas.Api.v1.Controllers;
+using PikaCore.Areas.Api.v1.Models.DTO;
 using PikaCore.Areas.Api.v1.Services;
 using PikaCore.Areas.Core.Models.File;
 using PikaCore.Areas.Core.Queries;
@@ -92,6 +93,28 @@ public sealed class PdfCoreStorageTests
     }
 
     [Fact]
+    public async Task ValidatedClaimIssuerAuthorizesPdfWithoutProtocolIssuerClaim()
+    {
+        using var fixture = new Fixture();
+        fixture.Principal.SetClaim("iss", (string?)null);
+        Assert.Equal(200, Status(await fixture.Controller.Store(fixture.Request)));
+        Assert.Equal(1, fixture.Uploads);
+        Assert.All(Directory.GetFiles(fixture.DirectoryPath, "*.json"), file =>
+            Assert.Contains("https://identity.test/realm", File.ReadAllText(file)));
+    }
+
+    [Theory]
+    [InlineData("https://other.test/realm")]
+    [InlineData(ClaimsIdentity.DefaultIssuer)]
+    public async Task UntrustedSubjectIssuerCannotAuthorizeOrUpload(string issuer)
+    {
+        using var fixture = new Fixture();
+        fixture.Principal.SetClaim("sub", "user", issuer);
+        Assert.Equal(401, Status(await fixture.Controller.Store(fixture.Request)));
+        Assert.Equal(0, fixture.Uploads);
+    }
+
+    [Fact]
     public async Task BucketAccessIsRequiredEvenForCompletedReceipts()
     {
         using var fixture = new Fixture();
@@ -143,7 +166,7 @@ public sealed class PdfCoreStorageTests
                 fixture.Request.ContentSha256 = Convert.ToHexString(SHA256.HashData(fixture.Request.Content));
                 break;
             case "hash": fixture.Request.ContentSha256 = new string('0', 64); break;
-            case "size": fixture.Request.Content = new byte[NotePdfStorageController.MaximumPdfBytes + 1]; break;
+            case "size": fixture.Request.Content = new byte[PdfUploadValidation.MaximumPdfBytes + 1]; break;
             case "path": fixture.Request.FileName = "../export.pdf"; break;
             case "mime": fixture.PdfAllowed = false; break;
             case "missing": fixture.Request.Content = null; break;
@@ -192,7 +215,7 @@ public sealed class PdfCoreStorageTests
         fixture.Request.Content = null;
         switch (changed)
         {
-            case "user": fixture.Principal.SetClaim("sub", "other-user"); break;
+            case "user": fixture.Principal.SetClaim("sub", "other-user", "https://identity.test/realm"); break;
             case "bucket": fixture.Request.BucketId = Guid.NewGuid().ToString("D"); break;
             case "note": fixture.Request.NoteId = Guid.NewGuid().ToString("D"); break;
             case "content": fixture.Request.ContentSha256 = new string('0', 64); break;
@@ -344,21 +367,22 @@ public sealed class PdfCoreStorageTests
 
     private static int Status(IActionResult result) => Assert.IsAssignableFrom<ObjectResult>(result).StatusCode!.Value;
     private static T Property<T>(object value, string name) =>
-        (T)value.GetType().GetProperty(name)!.GetValue(value)!;
+        (T)value.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)!.GetValue(value)!;
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         private readonly Mock<IMediator> _mediator = new();
         private readonly Mock<IMimeConfigurationService> _mime = new();
         private readonly Mock<IWebHostEnvironment> _environment = new();
         private readonly ServiceProvider _services;
+        private readonly OpenIddictValidationService _validation;
         public readonly Mock<IStorage> Storage = new(MockBehavior.Strict);
         public readonly IdDataProtection Protection = new(new EphemeralDataProtectionProvider(), new UniqueCode());
         public readonly string DirectoryPath = Path.Combine(Directory.GetCurrentDirectory(), ".pdf-core-tests", Guid.NewGuid().ToString("N"));
         public readonly Guid CategoryId = Guid.NewGuid();
         public readonly ClaimsPrincipal Principal = new(new ClaimsIdentity([], "validated"));
         public readonly IConfiguration Configuration;
-        public readonly NotePdfStorageController.StoreRequest Request;
+        public readonly StoreNotePdfRequest Request;
         public NotePdfStorageController Controller { get; private set; }
         public bool BucketAllowed = true;
         public bool PdfAllowed = true;
@@ -372,7 +396,8 @@ public sealed class PdfCoreStorageTests
         public string? UploadedPath;
         public Func<Task>? BeforeUpload;
 
-        public Fixture(bool encrypted = false)
+        public Fixture(bool encrypted = false, OpenIddictValidationService? validation = null,
+            string issuer = "https://identity.test/realm")
         {
             var content = Encoding.ASCII.GetBytes("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
             Request = new()
@@ -383,20 +408,21 @@ public sealed class PdfCoreStorageTests
                 ContentSha256 = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant()
             };
             SetRoles("Moderator", "bucket_role");
-            Principal.SetClaim("sub", "user");
+            Principal.SetClaim("sub", "user", "https://identity.test/realm");
             Principal.SetClaim("iss", "https://identity.test/realm");
             Principal.SetAudiences("user-audience");
             Principal.SetExpirationDate(DateTimeOffset.UtcNow.AddHours(1));
             Configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["AttachmentStorage:UserTokenAudience"] = "user-audience",
-                ["Keycloak:Authority"] = "https://identity.test/realm",
+                ["Keycloak:Authority"] = issuer,
                 ["PdfStorage:ReceiptDirectory"] = DirectoryPath
             }).Build();
             _services = new ServiceCollection()
                 .AddSingleton<IOpenIddictValidationFactory, ValidationFactory>()
                 .AddSingleton<IOpenIddictValidationDispatcher>(new ValidationDispatcher(Principal))
                 .BuildServiceProvider();
+            _validation = validation ?? new OpenIddictValidationService(_services);
             _environment.SetupGet(environment => environment.ContentRootPath).Returns(Directory.GetCurrentDirectory());
             _mediator.Setup(mediator => mediator.Send(It.IsAny<GetBucketByIdQuery>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new Bucket("bucket", ["bucket_role"], "instance", encrypted));
@@ -451,9 +477,9 @@ public sealed class PdfCoreStorageTests
         public void SetRoles(params string[] roles) =>
             Principal.SetClaim("realm_access", System.Text.Json.JsonSerializer.Serialize(new { roles }));
         public void Restart() => Controller = CreateController();
-        public NotePdfStorageController CreateController() => new(_mediator.Object, Storage.Object,
-            new OpenIddictValidationService(_services), Configuration, _mime.Object,
-            new PdfStorageOperations(Storage.Object, _mediator.Object, Configuration, _environment.Object), Protection)
+        public NotePdfStorageController CreateController() => new(new NotePdfStorageService(_mediator.Object, Storage.Object,
+            new PdfStorageAuthorizationService(_validation, Configuration), _mime.Object,
+            new PdfStorageOperations(Storage.Object, _mediator.Object, Configuration, _environment.Object), Protection))
         {
             ControllerContext = new ControllerContext
             {

@@ -30,6 +30,7 @@ using PikaNoteAPI.Infrastructure.Adapters.Http.Repositories;
 using PikaNoteAPI.Infrastructure.Services.Chat;
 using PikaNoteAPI.Infrastructure.Services.Security;
 using PikaNoteAPI.Infrastructure.Services.Pdf;
+using PikaNoteAPI.Application.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization.Policy;
 using static OpenIddict.Validation.OpenIddictValidationEvents;
@@ -221,6 +222,8 @@ namespace PikaNoteAPI
             services.AddSingleton<IPdfCoreStorage, PdfCoreStorage>();
             services.AddSingleton<IPdfNoteAttachmentWriter, PdfNoteAttachmentWriter>();
             services.AddSingleton<PdfExportService>();
+            services.AddScoped<PdfExportRequestAuthorization>();
+            services.AddScoped<PdfExportOperations>();
             services.AddHostedService<PdfExportCleanupService>();
             services.AddControllers();
         }

@@ -39,10 +39,6 @@ public sealed class PdfExportService(
             ?? throw new PdfExportException(404, "note_not_found", "The note was not found.");
     }
 
-    private static string Fingerprint(AuthorizedExportNote note) =>
-        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            new[] { note.Id, note.BucketId, note.Title, note.Type, note.Content })));
-
     public async Task<PdfExportResult> Create(string token, string owner, string noteId,
         string? confirmationToken, CancellationToken cancellationToken)
     {
@@ -52,7 +48,7 @@ public sealed class PdfExportService(
         var document = new PdfRenderDocument(note.Title, note.Content, note.Type);
         if (renderer.ContainsMaskedContent(document))
         {
-            var expected = new Consent(owner, note.Id, Fingerprint(note));
+            var expected = new Consent(owner, note.Id, PdfExportHash.SavedNote(note));
             var confirmed = false;
             if (!string.IsNullOrEmpty(confirmationToken) && confirmationToken.Length <= 8192)
             {
@@ -95,7 +91,7 @@ public sealed class PdfExportService(
                 if (!header.AsSpan().SequenceEqual("%PDF-"u8))
                     throw new PdfExportException(503, "invalid_pdf", "PDF generation did not produce a valid document.");
                 generated.Position = 0;
-                var digest = Convert.ToHexString(await SHA256.HashDataAsync(generated, cancellationToken));
+                var digest = await PdfExportHash.Content(generated, cancellationToken);
                 await generated.DisposeAsync();
                 var artifact = new PdfArtifact
                 {

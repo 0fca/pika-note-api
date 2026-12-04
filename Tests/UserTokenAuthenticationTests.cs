@@ -19,7 +19,9 @@ using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Moq;
 using OpenIddict.Validation.SystemNetHttp;
+using OpenIddict.Validation;
 using OpenIddict.Client;
 using OpenIddict.Client.SystemNetHttp;
 using OpenIddict.Abstractions;
@@ -30,6 +32,7 @@ using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Infrastructure.Services.Security;
 using PikaNoteAPI.Infrastructure.Services.Pdf;
+using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
 using Xunit;
 
 namespace PikaNoteAPI.Tests;
@@ -37,12 +40,52 @@ namespace PikaNoteAPI.Tests;
 public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fixture fixture)
     : IClassFixture<UserTokenAuthenticationTests.Fixture>
 {
-    [Fact]
-    public async Task PdfHttpWorkflowEnforcesRoleConsentOwnershipAndOneShotDownload()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CorePdfStorageAcceptsRealIntrospectionWithoutALiteralIssuerClaim(bool encrypted)
+    {
+        var validation = fixture.ApiServices.GetRequiredService<OpenIddictValidationService>();
+        var principal = await validation.ValidateAccessTokenAsync("administrator");
+        Assert.Null(principal.GetClaim(OpenIddictConstants.Claims.Issuer));
+        using var core = new PdfCoreStorageTests.Fixture(encrypted, validation,
+            fixture.ApiServices.GetRequiredService<IConfiguration>()["Authority"]!);
+        core.Configuration["AttachmentStorage:UserTokenAudience"] = "test-api";
+        core.Request.UserToken = "administrator";
+        var stored = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await core.Controller.Store(core.Request));
+        Assert.True(JsonSerializer.SerializeToElement(stored.Value).GetProperty("stored").GetBoolean());
+        Assert.Equal(core.Request.Content, core.StoredContent);
+        core.Request.Content = null;
+        core.Indexed = true;
+        var retry = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(await core.Controller.Store(core.Request));
+        Assert.Equal(core.CategoryId.ToString("D"),
+            JsonSerializer.SerializeToElement(retry.Value).GetProperty("categoryId").GetString());
+        Assert.Equal(1, core.Uploads);
+    }
+
+    [Theory]
+    [InlineData("download")]
+    [InlineData("store")]
+    [InlineData("attach")]
+    public async Task PdfHttpWorkflowEnforcesRoleConsentOwnershipAndConsumption(string destination)
     {
         var saved = new ExportAccess();
+        var core = new Mock<IPdfCoreStorage>();
+        core.Setup(storage => storage.Store("administrator", It.IsAny<PdfCoreUpload>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PdfCoreReceipt
+            {
+                Stored = true, ObjectPath = "protected-reference", CategoryId = Guid.NewGuid().ToString(),
+                DisplayName = "Saved title.pdf", ContentType = "application/pdf", Size = 100
+            });
+        var attachments = new Mock<IPdfNoteAttachmentWriter>();
+        attachments.Setup(writer => writer.Attach("administrator", saved.Note.Id, It.IsAny<PdfCoreReceipt>()))
+            .ReturnsAsync(true);
         await using var api = await fixture.CreateApiAsync(configureServices: services =>
-            services.AddSingleton<INoteExportAccess>(saved));
+        {
+            services.AddSingleton<INoteExportAccess>(saved);
+            services.AddSingleton(core.Object);
+            services.AddSingleton(attachments.Object);
+        });
         using var client = Fixture.CreateClient(api);
         async Task<HttpResponseMessage> Post(string path, string token, object body)
         {
@@ -66,9 +109,33 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
         var id = creation.RootElement.GetProperty("payload").GetProperty("exportId").GetGuid();
         var artifacts = api.Services.GetRequiredService<PdfArtifactStore>();
         Assert.True(File.Exists(artifacts.PdfPath(id)));
-        using var idor = await Post($"{path}/{id}/download", "other-administrator", new { });
+        var action = destination == "download" ? "download" : "store";
+        using var idor = await Post($"{path}/{id}/{action}", "other-administrator", new { attachToNote = true });
         Assert.Equal(HttpStatusCode.NotFound, idor.StatusCode);
         Assert.True(File.Exists(artifacts.PdfPath(id)));
+        if (destination != "download")
+        {
+            attachments.Setup(writer => writer.Attach("administrator", saved.Note.Id, It.IsAny<PdfCoreReceipt>()))
+                .Callback(() => Assert.False(File.Exists(artifacts.PdfPath(id))))
+                .ReturnsAsync(true);
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                using var stored = await Post($"{path}/{id}/store", "administrator",
+                    new { attachToNote = destination == "attach" });
+                Assert.Equal(HttpStatusCode.OK, stored.StatusCode);
+                using var receipt = JsonDocument.Parse(await stored.Content.ReadAsStringAsync());
+                var payload = receipt.RootElement.GetProperty("payload");
+                Assert.True(payload.GetProperty("stored").GetBoolean());
+                Assert.Equal(destination == "attach", payload.GetProperty("attached").GetBoolean());
+                Assert.False(payload.GetProperty("attachmentPending").GetBoolean());
+                Assert.False(File.Exists(artifacts.PdfPath(id)));
+            }
+            core.Verify(storage => storage.Store("administrator", It.IsAny<PdfCoreUpload>(),
+                It.IsAny<CancellationToken>()), Times.Once);
+            attachments.Verify(writer => writer.Attach("administrator", saved.Note.Id, It.IsAny<PdfCoreReceipt>()),
+                destination == "attach" ? Times.Once() : Times.Never());
+            return;
+        }
         using var download = await Post($"{path}/{id}/download", "administrator", new { });
         Assert.Equal(HttpStatusCode.OK, download.StatusCode);
         Assert.Equal("application/pdf", download.Content.Headers.ContentType!.MediaType);

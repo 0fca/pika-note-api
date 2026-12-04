@@ -11,6 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using PikaNoteAPI.Application.Controllers;
+using PikaNoteAPI.Application.Services;
 using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Infrastructure.Adapters.Http;
@@ -263,8 +264,11 @@ public sealed class PdfExportLifecycleTests
             ["Authority"] = "https://identity.test/realm", ["ClientId"] = "test",
             ["ClientSecret"] = "test", ["Authentication:Audience"] = "test"
         }).Build();
-        var controller = new PdfExportController(fixture.Service, cors.Object, configuration,
-            NullLogger<PdfExportController>.Instance) { ControllerContext = new ControllerContext { HttpContext = context } };
+        var controller = new PdfExportController(new PdfExportOperations(fixture.Service,
+            new PdfExportRequestAuthorization(cors.Object, configuration), NullLogger<PdfExportOperations>.Instance))
+        {
+            ControllerContext = new ControllerContext { HttpContext = context }
+        };
         context.Request.Headers.Cookie = ".AspNet.Identity=token";
         context.Request.Headers.Origin = "https://attacker.test";
         var rejected = Assert.IsType<ObjectResult>(await controller.Create(fixture.Note.Id, new()));
