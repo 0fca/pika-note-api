@@ -357,7 +357,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
                 "invalid_service_token" or "service_role_required" or "invalid_request" or "pdf_too_large"
                     or "identity_unavailable" or "invalid_user_token" or "user_role_denied" or "bucket_not_found"
                     or "user_bucket_denied" or "invalid_pdf" or "pdf_not_permitted" or "receipt_unavailable"
-                    or "storage_pending" or "storage_unavailable" or "export_not_found" or "export_conflict"
+                    or "storage_pending" or "storage_unavailable" or "storage_upload_rejected" or "export_not_found" or "export_conflict"
                     or "export_not_stored" => code.GetString()!,
                 _ => "unknown"
             };

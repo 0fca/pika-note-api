@@ -18,6 +18,7 @@ public sealed class PdfStorageClientTests
     [InlineData(HttpStatusCode.NotFound, "export_not_stored", 404)]
     [InlineData(HttpStatusCode.Accepted, "storage_pending", 503)]
     [InlineData(HttpStatusCode.ServiceUnavailable, "identity_unavailable", 503)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "storage_upload_rejected", 503)]
     public async Task StorageFailuresPreserveSafeDiagnosticsWithoutRefreshingUserForServiceErrors(
         HttpStatusCode upstream, string code, int expected)
     {
