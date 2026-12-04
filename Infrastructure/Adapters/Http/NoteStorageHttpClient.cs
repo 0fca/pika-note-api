@@ -1,3 +1,4 @@
+using System.Linq;
 ﻿using System;
 using System.Collections.Generic;
 using System.Net;
@@ -7,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using OpenIddict.Client;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
@@ -16,16 +18,17 @@ namespace PikaNoteAPI.Infrastructure.Adapters.Http;
 public class NoteStorageHttpClient : INoteStorageHttpClient
 {
     private readonly IConfiguration _configuration;
+    private readonly ILogger<NoteStorageHttpClient> _logger;
     private readonly OpenIddictClientService _openIddictClientService;
-    private readonly CookieContainer _cookieContainer;
     
     public NoteStorageHttpClient(
         IConfiguration configuration,
-        OpenIddictClientService openIddictClientService
+        OpenIddictClientService openIddictClientService,
+        ILogger<NoteStorageHttpClient> logger
     )
     {
         this._configuration = configuration;
-        this._cookieContainer = new CookieContainer();
+        this._logger = logger;
         this._openIddictClientService = openIddictClientService;
     }
 
@@ -37,7 +40,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         string content
         )
     {
-        var http = await this.CreateAuthenticatedClient();
+        using var http = await this.CreateAuthenticatedClient();
         var httpRequest = new HttpRequestMessage
         {
             RequestUri = new Uri(http.BaseAddress?.AbsoluteUri
@@ -69,7 +72,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         string content
         )
     {
-        var http = await this.CreateAuthenticatedClient();
+        using var http = await this.CreateAuthenticatedClient();
         var httpRequest = new HttpRequestMessage
         {
             RequestUri = new Uri(http.BaseAddress?.AbsoluteUri
@@ -96,7 +99,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
 
     public async Task<string?> GetNoteRawContentByIdAsUser(string token, string bucketId, string objectName)
     {
-        var http = await this.CreateAuthenticatedClient();
+        using var http = await this.CreateAuthenticatedClient();
         
         var response = await http.SendAsync(new HttpRequestMessage
         {
@@ -115,9 +118,158 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         }
     }
 
+    public async Task<StorageObjectInfoDTO?> GetObjectInfo(string token, string bucketId, string categoryId, string objectName)
+    {
+        using var http = await this.CreateAuthenticatedClient();
+        var requestUri = $"{http.BaseAddress?.AbsoluteUri.TrimEnd('/')}/Storage/ObjectInfo/" +
+                         $"{Uri.EscapeDataString(bucketId)}/{Uri.EscapeDataString(categoryId)}/{Uri.EscapeDataString(objectName)}" +
+                         $"?token={Uri.EscapeDataString(token)}";
+        var response = await http.GetAsync(requestUri);
+        if (response.StatusCode == HttpStatusCode.BadRequest
+            || response.StatusCode == HttpStatusCode.NotFound)
+        {
+            _logger.LogWarning(
+                "PikaCore rejected attachment object validation with {StatusCode}", (int)response.StatusCode);
+            return null;
+        }
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized
+            || response.StatusCode == HttpStatusCode.Forbidden)
+        {
+            throw new AuthenticationException(
+                $"PikaCore rejected object metadata access ({(int)response.StatusCode} {response.StatusCode}).");
+        }
+
+        try
+        {
+            response.EnsureSuccessStatusCode();
+            await using var content = await response.Content.ReadAsStreamAsync();
+            return await JsonSerializer.DeserializeAsync<StorageObjectInfoDTO>(content);
+        }
+        catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.Redirect)
+        {
+            throw new AuthenticationException("It appears that core system could not authenticate us");
+        }
+    }
+
+    public async Task<AttachmentStorageDownloadDTO?> InitializeAttachmentDownload(
+        string token,
+        string bucketId,
+        string categoryId,
+        string objectPath)
+    {
+        using var http = await this.CreateAuthenticatedClient();
+        var requestUri = $"{http.BaseAddress?.AbsoluteUri.TrimEnd('/')}/AttachmentStorage/InitializeDownload" +
+                         $"?bucketId={Uri.EscapeDataString(bucketId)}" +
+                         $"&categoryId={Uri.EscapeDataString(categoryId)}" +
+                         $"&objectPath={Uri.EscapeDataString(objectPath)}" +
+                         $"&token={Uri.EscapeDataString(token)}" +
+                         "&inline=false";
+        var response = await http.GetAsync(requestUri);
+        if (response.StatusCode == HttpStatusCode.BadRequest
+            || response.StatusCode == HttpStatusCode.NotFound)
+        {
+            _logger.LogWarning(
+                "PikaCore rejected attachment download initialization with {StatusCode}", (int)response.StatusCode);
+            return null;
+        }
+        if (response.StatusCode == HttpStatusCode.Unauthorized
+            || response.StatusCode == HttpStatusCode.Forbidden)
+        {
+            throw new AuthenticationException(
+                $"PikaCore rejected attachment access ({(int)response.StatusCode} {response.StatusCode}).");
+        }
+
+        response.EnsureSuccessStatusCode();
+        await using var content = await response.Content.ReadAsStreamAsync();
+        return await JsonSerializer.DeserializeAsync<AttachmentStorageDownloadDTO>(content);
+    }
+
+    public async Task<ResolvedAttachmentDTO> ResolveAttachment(
+        string token, string bucketId, string categoryId, string objectPath, bool initializeDownload = false)
+    {
+        try
+        {
+            _logger.LogDebug("Attachment resolution started: InitializeDownload={InitializeDownload}", initializeDownload);
+            using var http = await CreateAuthenticatedClient();
+            using var body = new StringContent(JsonSerializer.Serialize(new
+            {
+                bucketId, categoryId, objectPath, userToken = token, initializeDownload
+            }), Encoding.UTF8, "application/json");
+            using var response = await http.PostAsync(
+                $"{http.BaseAddress!.AbsoluteUri.TrimEnd('/')}/AttachmentStorage/ResolveReference", body);
+            if (!response.IsSuccessStatusCode)
+            {
+                string? code = null;
+                try
+                {
+                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+                    if (document.RootElement.ValueKind == JsonValueKind.Object
+                        && document.RootElement.TryGetProperty("code", out var value)
+                        && value.ValueKind == JsonValueKind.String)
+                        code = value.GetString();
+                }
+                catch (JsonException) { }
+
+                var safeCode = code is "invalid_user_token" or "user_bucket_denied" or "object_not_found"
+                    or "identity_unavailable" or "identity_key_unavailable" or "public_api_unavailable" or "invalid_reference"
+                    ? code : "unknown";
+                var coreTrace = response.Headers.TryGetValues("X-Pika-Attachment-Trace", out var traceValues)
+                    ? traceValues.FirstOrDefault() : null;
+                if (coreTrace is not null && (coreTrace.Length > 80 || !coreTrace.All(c =>
+                    char.IsAsciiLetterOrDigit(c) || c is ':' or '-' or '_')))
+                    coreTrace = null;
+                _logger.LogWarning("PikaCore attachment resolution failed: Status={StatusCode}, Code={Code}, CoreTraceId={CoreTraceId}, InitializeDownload={InitializeDownload}",
+                    (int)response.StatusCode, safeCode, coreTrace, initializeDownload);
+                throw (response.StatusCode, code) switch
+                {
+                    (HttpStatusCode.Unauthorized, "invalid_user_token") =>
+                        new AttachmentRequestException(401, code, "Your session is no longer valid."),
+                    (HttpStatusCode.Forbidden, "user_bucket_denied") =>
+                        new AttachmentRequestException(403, code, "You cannot access this bucket."),
+                    (HttpStatusCode.BadRequest, "invalid_reference") =>
+                        new AttachmentRequestException(400, code, "The attachment reference is invalid."),
+                    (HttpStatusCode.NotFound, "object_not_found") =>
+                        new AttachmentRequestException(404, code, "The referenced object was not found."),
+                    (HttpStatusCode.ServiceUnavailable, "identity_unavailable" or "identity_key_unavailable" or "public_api_unavailable") =>
+                        new AttachmentRequestException(503, code, "PikaCore attachment service is unavailable."),
+                    _ => new AttachmentRequestException(502, "upstream_error", "PikaCore attachment service failed.")
+                };
+            }
+
+            var result = await JsonSerializer.DeserializeAsync<ResolvedAttachmentDTO>(
+                await response.Content.ReadAsStreamAsync());
+            if (result == null || string.IsNullOrEmpty(result.ObjectId) || string.IsNullOrEmpty(result.IdentityVersion)
+                || (initializeDownload && (string.IsNullOrEmpty(result.StatusUrl) || string.IsNullOrEmpty(result.DownloadUrl))))
+                throw new AttachmentRequestException(502, "invalid_upstream_response", "PikaCore returned an invalid attachment response.");
+            _logger.LogDebug("Attachment resolution completed: InitializeDownload={InitializeDownload}", initializeDownload);
+            return result;
+        }
+        catch (TaskCanceledException)
+        {
+            throw new AttachmentRequestException(504, "upstream_timeout", "PikaCore attachment service timed out.");
+        }
+        catch (HttpRequestException)
+        {
+            throw new AttachmentRequestException(503, "upstream_unavailable", "PikaCore attachment service is unavailable.");
+        }
+        catch (JsonException)
+        {
+            throw new AttachmentRequestException(502, "invalid_upstream_response", "PikaCore returned an invalid attachment response.");
+        }
+        catch (OpenIddict.Abstractions.OpenIddictExceptions.ProtocolException)
+        {
+            throw new AttachmentRequestException(502, "service_authentication_failed", "PikaCore service authentication failed.");
+        }
+        catch (InvalidOperationException)
+        {
+            throw new AttachmentRequestException(502, "service_authentication_failed", "PikaCore service authentication failed.");
+        }
+    }
+
     public async Task<List<BucketDescriptorDTO>?> GetBuckets(string token)
     {
-        var http = await this.CreateAuthenticatedClient();
+        using var http = await this.CreateAuthenticatedClient();
 
         var response = await http.SendAsync(new HttpRequestMessage
         {
@@ -147,17 +299,22 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
                 RegistrationId = "base"
             }
         );
-        this._cookieContainer.Add(
-            new Uri($"{_configuration.GetConnectionString("PikaCoreAPI")}/NoteStorage/Content"), 
-            new Cookie(".AspNet.Identity", serviceToken.AccessToken)
-        );
+        var baseAddress = new Uri(_configuration.GetConnectionString("PikaCoreAPI"));
+        var cookieContainer = CreateServiceCookies(baseAddress, serviceToken.AccessToken);
         var handler = new HttpClientHandler
         {
-            CookieContainer = _cookieContainer,
+            CookieContainer = cookieContainer,
             AllowAutoRedirect = false
         }; 
         var http = new HttpClient(handler);
-        http.BaseAddress = new Uri(_configuration.GetConnectionString("PikaCoreAPI"));
+        http.BaseAddress = baseAddress;
         return http;
+    }
+
+    internal static CookieContainer CreateServiceCookies(Uri baseAddress, string accessToken)
+    {
+        var cookies = new CookieContainer();
+        cookies.Add(baseAddress, new Cookie(".AspNet.Identity", accessToken, "/"));
+        return cookies;
     }
 }

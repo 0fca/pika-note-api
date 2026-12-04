@@ -4,10 +4,11 @@ using System.Linq;
 using System.Net;
 using System.Threading.Tasks;
 using Microsoft.Azure.Cosmos;
+using Newtonsoft.Json;
 
 namespace PikaNoteAPI.Adapters.Database.Note.Repositories
 {
-    public class NoteRepository
+    public class NoteRepository : INoteRepository
     {
         private Container _container;
                 
@@ -67,6 +68,58 @@ namespace PikaNoteAPI.Adapters.Database.Note.Repositories
         public async Task UpdateAsync(string id, Pika.Domain.Notes.Data.Note item)
         {
             await this._container.UpsertItemAsync(item);
+        }
+
+        public async Task<(Pika.Domain.Notes.Data.Note Note, string ETag)?> FindVersionedAsync(string id)
+        {
+            try
+            {
+                var response = await _container.ReadItemAsync<Pika.Domain.Notes.Data.Note>(id, new PartitionKey(id));
+                return (response.Resource, response.ETag);
+            }
+            catch (CosmosException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+        }
+
+        public async Task<bool> TryAddAttachmentAsync(
+            string id, string etag, Pika.Domain.Notes.Data.NoteAttachment attachment, bool hasArray)
+        {
+            try
+            {
+                await _container.PatchItemAsync<Pika.Domain.Notes.Data.Note>(
+                    id, new PartitionKey(id),
+                    new[]
+                    {
+                        hasArray
+                            ? PatchOperation.Add("/attachments/-", attachment)
+                            : PatchOperation.Set("/attachments", new[] { attachment })
+                    },
+                    new PatchItemRequestOptions { FilterPredicate = $"FROM c WHERE c._etag = {JsonConvert.ToString(etag)}" });
+                return true;
+            }
+            catch (CosmosException ex) when (ex.StatusCode == HttpStatusCode.PreconditionFailed)
+            {
+                return false;
+            }
+        }
+
+        public async Task UpdateNoteFieldsAsync(
+            string id, string bucketId, string machineName, string humanName, string type)
+        {
+            await _container.PatchItemAsync<Pika.Domain.Notes.Data.Note>(
+                id, new PartitionKey(id),
+                new[]
+                {
+                    PatchOperation.Set("/machineName", machineName),
+                    PatchOperation.Set("/humanName", humanName),
+                    PatchOperation.Set("/type", type)
+                },
+                new PatchItemRequestOptions
+                {
+                    FilterPredicate = $"FROM c WHERE c.bucketId = {JsonConvert.ToString(bucketId)}"
+                });
         }
 
         public IEnumerable<Pika.Domain.Notes.Data.Note> GetRange(string bucketId, int offset = 0, int pageSize = 10, int order = 0)

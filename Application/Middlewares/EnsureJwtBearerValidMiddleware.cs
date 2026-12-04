@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using PikaNoteAPI.Infrastructure.Services.Security;
 
 namespace PikaNoteAPI.Application.Middlewares;
 
@@ -44,11 +45,21 @@ public class EnsureJwtBearerValidMiddleware
             return;
         }
 
-        var handler = new JwtSecurityTokenHandler();
-        var jwst = handler.ReadToken(token) as JwtSecurityToken;
+        long exp;
+        bool hasExpiration;
+        try
+        {
+            using var document = JwtPayloadReader.Read(token);
+            hasExpiration = JwtPayloadReader.TryGetNumericDate(document.RootElement, "exp", out exp);
+        }
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException)
+        {
+            _logger.LogWarning("Token cannot be parsed, returning 401");
+            context.Response.StatusCode = 401;
+            return;
+        }
 
-        var expClaim = jwst!.Claims.FirstOrDefault(c => c.Type == "exp")?.Value;
-        if (expClaim == null || !long.TryParse(expClaim, out var exp))
+        if (!hasExpiration)
         {
             _logger.LogWarning("Token is invalid ('exp' claim), returning 401");
             context.Response.Cookies.Delete(".AspNet.Identity", new CookieOptions

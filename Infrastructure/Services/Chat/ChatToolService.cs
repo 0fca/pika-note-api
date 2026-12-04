@@ -93,7 +93,7 @@ public class ChatToolService : IChatToolService
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "ChatToolService: Exception fetching tools from PikaChat API");
+            _logger.LogWarning("ChatToolService: fetching tools from PikaChat API failed ({FailureType})", ex.GetType().Name);
             return _cachedTools ?? [];
         }
     }

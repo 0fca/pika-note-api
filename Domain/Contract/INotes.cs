@@ -17,6 +17,9 @@ namespace PikaNoteAPI.Domain.Contract
         Task<NoteDTO?> GetNoteByIdAsUser(string token, string id);
         Task<IList<Note>> GetNotesAsUser(string token, string bucketId, int offset, int pageSize, int order);
         Task<IList<Note>> SearchNotes(string token, string bucketId, string query, int maxResults = 20, int page = 1);
+        Task<IReadOnlyList<AttachmentDTO>?> GetAttachments(string token, string noteId, bool metadataOnly = false);
+        Task<AttachmentDTO?> AddAttachment(string token, string noteId, AddAttachmentDto input, bool metadataOnly = false);
+        Task<AttachmentDTO?> GetAttachment(string token, string noteId, string attachmentId, bool initializeDownload = true);
         bool HasSecurityConfigured();
         internal void ConfigureSecurityService(ISecurityService securityService);
         internal void ConfigureNoteStorageHttpClient(NoteStorageHttpClient noteStorageHttpClient);
