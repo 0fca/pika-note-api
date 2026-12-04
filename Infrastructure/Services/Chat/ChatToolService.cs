@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using PikaNoteAPI.Infrastructure.Services.Security;
 
 namespace PikaNoteAPI.Infrastructure.Services.Chat;
 
@@ -41,10 +42,10 @@ public class ChatToolService : IChatToolService
 
         try
         {
-            var identityToken = _httpContextAccessor.HttpContext?.Request.Cookies[".AspNet.Identity"];
+            var identityToken = ValidatedUserCredential.Get(_httpContextAccessor.HttpContext);
             if (string.IsNullOrEmpty(identityToken))
             {
-                _logger.LogError("ChatToolService: No .AspNet.Identity cookie present");
+                _logger.LogError("ChatToolService: No validated user credential present");
                 return _cachedTools ?? [];
             }
 

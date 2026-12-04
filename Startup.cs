@@ -1,7 +1,7 @@
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Security.Claims;
-using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.DataProtection;
@@ -15,6 +15,10 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi.Models;
 using OpenIddict.Client;
+using OpenIddict.Abstractions;
+using OpenIddict.Validation;
+using OpenIddict.Validation.AspNetCore;
+using OpenIddict.Validation.SystemNetHttp;
 using PikaNoteAPI.Adapters.Database.Note.Repositories;
 using PikaNoteAPI.Application.Extensions;
 using PikaNoteAPI.Application.Controllers;
@@ -26,6 +30,8 @@ using PikaNoteAPI.Infrastructure.Adapters.Http.Repositories;
 using PikaNoteAPI.Infrastructure.Services.Chat;
 using PikaNoteAPI.Infrastructure.Services.Security;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Authorization.Policy;
+using static OpenIddict.Validation.OpenIddictValidationEvents;
 
 namespace PikaNoteAPI
 {
@@ -41,6 +47,9 @@ namespace PikaNoteAPI
         public void ConfigureServices(IServiceCollection services)
         {
             services.AddDistributedMemoryCache();
+            services.AddLogging(builder => builder.AddFilter("OpenIddict", LogLevel.Warning));
+            services.AddSingleton<ILogger<OpenIddictValidationDispatcher>, SafeOpenIddictLogger<OpenIddictValidationDispatcher>>();
+            services.AddSingleton<ILogger<OpenIddictClientDispatcher>, SafeOpenIddictLogger<OpenIddictClientDispatcher>>();
             services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationScheme)
             .AddCookie(options =>
             {
@@ -69,42 +78,93 @@ namespace PikaNoteAPI
                 options.ConsentCookie.Domain = Configuration["CookieDomain"];
             });
 
-            services.AddOpenIddict()
-                .AddClient(o =>
+            var validationSettings = new UserTokenValidationSettings(Configuration);
+            services.AddSingleton(validationSettings);
+            var serviceClient = ServiceClientSettings.Resolve(Configuration);
+            var clientIssuer = Uri.TryCreate(Configuration["Authority"], UriKind.Absolute, out var configuredIssuer)
+                ? configuredIssuer : new Uri("https://identity.invalid/");
+            var openIddict = services.AddOpenIddict();
+            openIddict.AddClient(o =>
+            {
+                o.AllowClientCredentialsFlow();
+                o.UseSystemNetHttp()
+                    .SetProductInformation(typeof(Program).Assembly);
+                o.AddRegistration(new OpenIddictClientRegistration
                 {
-                    o.AllowClientCredentialsFlow();
-                    o.UseSystemNetHttp()
-                        .SetProductInformation(typeof(Program).Assembly);
-                    o.AddRegistration(new OpenIddictClientRegistration
-                    {
-                        RegistrationId = "base",
-                        ClientId = Configuration["ClientId"],
-                        ClientSecret = Configuration["ClientSecret"],
-                        Issuer = new Uri(Configuration["Authority"], UriKind.Absolute)
-                    });
+                    RegistrationId = "base",
+                    ClientId = serviceClient.ClientId,
+                    ClientSecret = serviceClient.ClientSecret,
+                    Issuer = clientIssuer
                 });
+            });
+            openIddict.AddValidation(options =>
+            {
+                options.SetIssuer(validationSettings.Issuer);
+                options.AddAudiences(validationSettings.Audience);
+                options.UseIntrospection()
+                    .SetClientId(validationSettings.ClientId)
+                    .SetClientSecret(validationSettings.ClientSecret);
+                options.UseSystemNetHttp(http =>
+                {
+                    http.ConfigureHttpClient(client => client.Timeout = TimeSpan.FromSeconds(10));
+                    http.ConfigureHttpClientHandler(handler => handler.AllowAutoRedirect = false);
+                    http.Configure(settings => settings.HttpResiliencePipeline = null);
+                });
+                options.UseAspNetCore();
+                options.AddEventHandler<ExtractIntrospectionResponseContext>(builder => builder
+                    .UseScopedHandler<IntrospectionResponseGuard>()
+                    .SetOrder(OpenIddictValidationSystemNetHttpHandlers
+                        .DecompressResponseContent<ExtractIntrospectionResponseContext>.Descriptor.Order - 1000));
+                options.AddEventHandler<HandleIntrospectionResponseContext>(builder => builder
+                    .UseInlineHandler(context =>
+                    {
+                        if ((bool?)context.Response["active"] is true)
+                        {
+                            var issuer = (string?)context.Response["iss"];
+                            var expiry = (string?)context.Response["exp"];
+                            var notBefore = (string?)context.Response["nbf"];
+                            var tokenType = (string?)context.Response["typ"];
+                            if (!Uri.TryCreate(issuer, UriKind.Absolute, out var actualIssuer)
+                                || actualIssuer != validationSettings.Issuer
+                                || !long.TryParse(expiry, NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixExpiry)
+                                || unixExpiry <= DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                                || string.Equals(tokenType, "Refresh", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(tokenType, "Offline", StringComparison.OrdinalIgnoreCase)
+                                || (notBefore is not null &&
+                                    (!long.TryParse(notBefore, NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixNotBefore)
+                                     || unixNotBefore > DateTimeOffset.UtcNow.ToUnixTimeSeconds())))
+                                context.Reject(error: OpenIddictConstants.Errors.InvalidToken);
+                        }
+                        return ValueTask.CompletedTask;
+                    })
+                    .SetOrder(OpenIddictValidationHandlers.Introspection.ValidateWellKnownParameters.Descriptor.Order + 500));
+            });
 
             services.AddAuthorization(options =>
             {
+                var scheme = OpenIddictValidationAspNetCoreDefaults.AuthenticationScheme;
+                options.DefaultPolicy = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder(scheme)
+                    .RequireAuthenticatedUser().Build();
                 options.AddPolicy("AdministratorOrModerator", policy =>
-                    policy.RequireAssertion(context =>
+                    policy.AddAuthenticationSchemes(scheme).RequireAuthenticatedUser().RequireAssertion(context =>
                     {
-                        var roleClaims = context.User.FindAll(ClaimTypes.Role).Select(c => c.Value);
+                        var roleClaims = context.User.Identities.Where(identity => identity.IsAuthenticated)
+                            .SelectMany(identity => identity.FindAll(ClaimTypes.Role)).Select(c => c.Value);
                         var allowed = roleClaims.Contains("Administrator") || roleClaims.Contains("Moderator");
-                        if (!allowed && context.Resource is HttpContext http
-                            && http.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()
-                                ?.ControllerTypeInfo.AsType() == typeof(AttachmentController))
+                        if (!allowed && context.Resource is HttpContext http)
                         {
-                            var mapping = http.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey] as RoleMappingDiagnostics;
+                            var mapping = http.Items[ValidatedRoleMapper.DiagnosticsKey] as RoleMappingDiagnostics;
+                            var isAttachment = http.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()
+                                ?.ControllerTypeInfo.AsType() == typeof(AttachmentController);
                             http.Response.Headers["X-Pika-Auth-Diagnostic-Id"] = http.TraceIdentifier;
                             http.RequestServices.GetRequiredService<ILogger<Startup>>().LogWarning(
-                                "Attachment role policy denied the request. Diagnostic ID: {DiagnosticId}; identity cookie present: {CookiePresent}; identity cookie count: {CookieCount}; mapped authenticated identity present: {IdentityPresent}; realm_access in JWT payload: {RealmAccessInPayload}; aud in JWT payload: {AudienceInPayload}; realm_access present: {RealmAccessPresent}; realm_roles present: {RealmRolesPresent}; required role mapped: {RequiredRoleMapped}; required role mapped ignoring case: {CaseInsensitiveRoleMapped}.",
+                                "{PolicyScope} role policy denied the request. Diagnostic ID: {DiagnosticId}; identity cookie present: {CookiePresent}; identity cookie count: {CookieCount}; validated authenticated identity present: {IdentityPresent}; validated audience present: {AudiencePresent}; realm_access present: {RealmAccessPresent}; realm_roles present: {RealmRolesPresent}; required role mapped: {RequiredRoleMapped}; required role mapped ignoring case: {CaseInsensitiveRoleMapped}.",
+                                isAttachment ? "Attachment" : "User",
                                 http.TraceIdentifier,
-                                http.Request.Cookies.ContainsKey(".AspNet.Identity"),
+                                CountIdentityCookies(http.Request) > 0,
                                 CountIdentityCookies(http.Request),
                                 context.User.Identities.Any(identity => identity.IsAuthenticated),
-                                mapping?.RealmAccessInPayload,
-                                mapping?.AudienceInPayload,
+                                context.User.GetAudiences().Length > 0,
                                 mapping?.RealmAccessPresent,
                                 mapping?.RealmRolesPresent,
                                 mapping?.RequiredRoleMapped,
@@ -113,6 +173,7 @@ namespace PikaNoteAPI
                         return allowed;
                     }));
             });
+            services.AddScoped<IPolicyEvaluator, AnonymousAwarePolicyEvaluator>();
             services.AddHealthChecks();
             services.AddCors(options => options.AddPolicy("Base", builder =>
             {
@@ -169,12 +230,11 @@ namespace PikaNoteAPI
         {
             app.UseConfigureNotesStorageHttpClient();
             app.UseRouting();
+            app.UseCors("Base");
             app.UseOiddictAuthenticationCookieSupport();
             app.UseAuthentication();
-            app.UseEnsureJwtBearerValid();
-            app.UseMapJwtClaimsToIdentity();
+            app.UseMiddleware<ValidatedUserAuthenticationMiddleware>();
 
-            app.UseCors("Base");
             if (env.IsDevelopment())
             {
                 app.UseDeveloperExceptionPage();
@@ -184,7 +244,12 @@ namespace PikaNoteAPI
             app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "PikaNote API"));
             //app.UseHttpsRedirection();
             app.UseAuthorization();
-            app.UseMiddleware<NoteFileStorageSecurity>();
+            app.UseWhen(context =>
+            {
+                var controller = context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()
+                    ?.ControllerTypeInfo.AsType();
+                return controller == typeof(NotesController) || controller == typeof(AttachmentController);
+            }, branch => branch.UseMiddleware<NoteFileStorageSecurity>());
             app.UseEndpoints(endpoints =>
             {
                 endpoints.MapControllers();

@@ -5,9 +5,9 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
-using PikaNoteAPI.Application.Filters;
 using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Domain.Models.DTO;
+using PikaNoteAPI.Infrastructure.Services.Security;
 using PikaNoteAPI.Models;
 
 namespace PikaNoteAPI.Application.Controllers
@@ -16,6 +16,7 @@ namespace PikaNoteAPI.Application.Controllers
     [Route("/notes")]
     [Consumes("application/json")]
     [EnableCors("Base")]
+    [Authorize]
     public class NotesController : Controller
     {
         private readonly INotes _notes;
@@ -32,7 +33,6 @@ namespace PikaNoteAPI.Application.Controllers
 
         [HttpGet]
         [Route("{id}")]
-        [AllowAnonymous]
         public async Task<IActionResult> Index(string id)
         {
             if (string.IsNullOrEmpty(id))
@@ -40,7 +40,7 @@ namespace PikaNoteAPI.Application.Controllers
                 return NotFound();
             }
 
-            var token = HttpContext.Request.Cookies[".AspNet.Identity"]!;
+            var token = ValidatedUserCredential.Get(HttpContext)!;
             try{
                 var note = await _notes.GetNoteByIdAsUser(token, id);
             
@@ -62,7 +62,6 @@ namespace PikaNoteAPI.Application.Controllers
 
         [HttpPost]
         [Route("/notes")]
-        [PikaCoreAuthorize]
         [Authorize(Policy =  "AdministratorOrModerator")]
         public async Task<IActionResult> Add(
             [FromBody] NoteAddUpdateDto? note,
@@ -77,7 +76,7 @@ namespace PikaNoteAPI.Application.Controllers
             var apiResponse = new ApiResponse();
             try
             {
-                var token = HttpContext.Request.Cookies[".AspNet.Identity"]!;
+                var token = ValidatedUserCredential.Get(HttpContext)!;
                 var id = await _notes.Add(token, note);
                 apiResponse.Success = true;
                 apiResponse.Message = "Added note successfully";
@@ -108,7 +107,6 @@ namespace PikaNoteAPI.Application.Controllers
         
         [HttpDelete]
         [Route("{id?}")]
-        [PikaCoreAuthorize]
         [Authorize(Policy =  "AdministratorOrModerator")]
         public async Task<IActionResult> Remove(string id)
         {
@@ -133,7 +131,6 @@ namespace PikaNoteAPI.Application.Controllers
         
         [HttpPut]
         [Route("{id}")]
-        [PikaCoreAuthorize]
         [Authorize(Policy =  "AdministratorOrModerator")]
         public async Task<IActionResult> Update([FromBody]NoteAddUpdateDto? note, string id)
         {
@@ -142,7 +139,7 @@ namespace PikaNoteAPI.Application.Controllers
                 return BadRequest();
             }
 
-            var token = HttpContext.Request.Cookies[".AspNet.Identity"];
+            var token = ValidatedUserCredential.Get(HttpContext)!;
             if (!await _notes.UpdateNoteAsUser(note, id, token)) return NotFound();
             return Ok(new ApiResponse
             {
@@ -157,7 +154,6 @@ namespace PikaNoteAPI.Application.Controllers
 
         [HttpGet]
         [Route("/notes/")]
-        [AllowAnonymous]
         public async Task<IActionResult> List(
                             [FromQuery] string bucketId,
                             [FromQuery] int offset = 0, 
@@ -166,7 +162,7 @@ namespace PikaNoteAPI.Application.Controllers
                             [FromQuery] string date = null
             )
         {
-            var token = HttpContext.Request.Cookies[".AspNet.Identity"]!;
+            var token = ValidatedUserCredential.Get(HttpContext)!;
             if (string.IsNullOrEmpty(token))
             {
                 return Unauthorized();
@@ -197,7 +193,7 @@ namespace PikaNoteAPI.Application.Controllers
             [FromQuery] int page = 1
         )
         {
-            var token = HttpContext.Request.Cookies[".AspNet.Identity"]!;
+            var token = ValidatedUserCredential.Get(HttpContext)!;
             if (string.IsNullOrEmpty(token))
             {
                 return Unauthorized();
@@ -219,10 +215,9 @@ namespace PikaNoteAPI.Application.Controllers
         [HttpGet]
         [ActionName("buckets")]
         [Route("/[controller]/[action]")]
-        [AllowAnonymous]
         public async Task<IActionResult> Buckets()
         {
-            var token = HttpContext.Request.Cookies[".AspNet.Identity"]!;
+            var token = ValidatedUserCredential.Get(HttpContext)!;
             try{
                 var buckets = await this._buckets.GetBucketsForTokenAsync(token);
                 return Ok(

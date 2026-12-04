@@ -199,7 +199,6 @@ public class AttachmentPersistenceTests
         public Task ConfigureAccessToken(string token, IEnumerable<Claim> claims) => Task.CompletedTask;
         public Task<Dictionary<Guid, bool>?> HasNotesAccess(string token, Dictionary<Guid, Guid> guids) =>
             Task.FromResult<Dictionary<Guid, bool>?>(guids.Keys.ToDictionary(id => id, _ => allowed));
-        public Task<TokenValidationResult> CheckTokenValidityAsync(string? token) => Task.FromResult(TokenValidationResult.Success());
         public Task<TokenValidationResult> RefreshTokenAsync(string? token, string? refresh) => Task.FromResult(TokenValidationResult.Success());
     }
 

@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
-using PikaNoteAPI.Application.Filters;
 using PikaNoteAPI.Infrastructure.Services.Security;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -41,7 +40,7 @@ public class SecurityController : Controller
         return Redirect($"{redirectUrl}?returnUrl={callbackUrl}");
     }
 
-    [PikaCoreAuthorize]
+    [Authorize]
     [Route("[action]")]
     [ActionName("Check")]
     public IActionResult LoginCheck()
@@ -66,6 +65,9 @@ public class SecurityController : Controller
         var result = await _securityService.RefreshTokenAsync(identityCookie, refreshCookie);
         if (!result.IsValid)
         {
+            if (result.IsUnavailable)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable);
+
             var deletionOptions = new CookieOptions
             {
                 HttpOnly = true,
@@ -140,7 +142,7 @@ public class SecurityController : Controller
         long keycloakCookieLifetime = exp - iat;
         if (keycloakCookieLifetime <= 0)
         {
-            _logger.LogWarning("Using fallback, because Keycloak lifetime has been calculated as zero or less for: {IssuedAt}, {ExpiredAt}", iat, exp);
+            _logger.LogWarning("Using fallback because Keycloak token lifetime is not positive");
             return fallback;
         }
 

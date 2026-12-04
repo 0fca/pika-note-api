@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Configuration;
@@ -18,7 +19,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json;
 using PikaCore.Infrastructure.Security;
 using PikaNoteAPI.Application.Controllers;
-using PikaNoteAPI.Application.Filters;
 using PikaNoteAPI.Application.Middlewares;
 using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Domain.Models.DTO;
@@ -41,6 +41,21 @@ public class AttachmentContractTests
         Assert.Equal("first", first.GetCookies(new Uri("https://core.test/Api/v1/NoteStorage/Content"))[".AspNet.Identity"]?.Value);
         Assert.Equal("second", second.GetCookies(new Uri("https://core.test/Api/v1/AttachmentStorage/ResolveReference"))[".AspNet.Identity"]?.Value);
         Assert.Null(first.GetCookies(new Uri("https://other.test/Api/v1/AttachmentStorage/ResolveReference"))[".AspNet.Identity"]);
+    }
+
+    [Theory]
+    [InlineData("NoteStorage")]
+    [InlineData("NoteStorage/Content")]
+    [InlineData("NoteStorage/Buckets")]
+    public void StorageRoutesPreserveTheValidatedTokenAsOneQueryValue(string path)
+    {
+        const string token = "opaque+token/with=reserved&characters";
+        var uri = NoteStorageHttpClient.CreateUserStorageUri(
+            new Uri("https://core.test/Api/v1"), path, token, "bucket", "name&other");
+        var query = QueryHelpers.ParseQuery(uri.Query);
+        Assert.Equal(token, query["token"].ToString());
+        Assert.Equal("name&other", query["objectName"].ToString());
+        Assert.False(query.ContainsKey("characters"));
     }
 
     [Fact]
@@ -90,106 +105,16 @@ public class AttachmentContractTests
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
-        controller.HttpContext.Request.Headers.Cookie = ".AspNet.Identity=test";
+        ValidatedUserCredential.Set(controller.HttpContext, "test");
         Assert.Equal(status, Assert.IsType<ObjectResult>(await controller.List("note", true)).StatusCode);
         Assert.Equal(status, Assert.IsType<ObjectResult>(await controller.Add("note", new AddAttachmentDto(), true)).StatusCode);
         Assert.Equal(status, Assert.IsType<ObjectResult>(await controller.Actions("note", "attachment")).StatusCode);
     }
 
     [Theory]
-    [InlineData(false, 401)]
-    [InlineData(true, 503)]
-    public async Task AuthorizationFilterDistinguishesUserRejectionFromOutage(bool unavailable, int status)
-    {
-        var security = DispatchProxy.Create<ISecurityService, NotesProxy>();
-        ((NotesProxy)(object)security).Handler = (_, _) =>
-            Task.FromResult(unavailable ? TokenValidationResult.Unavailable() : TokenValidationResult.Failure());
-        var actionContext = new ActionContext(new DefaultHttpContext(), new RouteData(), new ActionDescriptor());
-        var context = new AuthorizationFilterContext(actionContext, new List<IFilterMetadata>());
-        await new PikaCoreAuthorizationFilter(security, NullLogger<PikaCoreAuthorizationFilter>.Instance)
-            .OnAuthorizationAsync(context);
-        Assert.Equal(status, Assert.IsAssignableFrom<IStatusCodeActionResult>(context.Result).StatusCode);
-    }
-
-    [Theory]
-    [InlineData("{}", true)]
-    [InlineData("{\"isAuthenticated\":true,\"username\":null}", true)]
-    [InlineData("{\"isAuthenticated\":false,\"username\":null}", false)]
-    public void MalformedIdentityStatusIsNotMistakenForRejectedCredentials(string body, bool unavailable)
-    {
-        var result = SecurityService.ParseStatusResponse(body);
-        Assert.False(result.IsValid);
-        Assert.Equal(unavailable, result.IsUnavailable);
-    }
-
-    [Fact]
-    public async Task MalformedCookieIsRejectedWithoutInvokingAuthorizationPipeline()
-    {
-        var invoked = false;
-        var middleware = new EnsureJwtBearerValidMiddleware(
-            _ => { invoked = true; return Task.CompletedTask; },
-            new ConfigurationBuilder().Build(), NullLogger<EnsureJwtBearerValidMiddleware>.Instance);
-        var context = new DefaultHttpContext();
-        context.Request.Headers.Cookie = ".AspNet.Identity=not-a-jwt";
-        await middleware.InvokeAsync(context);
-        Assert.False(invoked);
-        Assert.Equal(401, context.Response.StatusCode);
-    }
-
-    [Theory]
-    [InlineData("Administrator", true)]
-    [InlineData("Moderator", true)]
-    [InlineData("User", false)]
-    [InlineData("administrator", false)]
-    public async Task AttachmentRolePolicyRecognizesRolesInKeycloakAccessToken(string role, bool allowed)
-    {
-        var services = new ServiceCollection();
-        services.AddLogging();
-        new PikaNoteAPI.Startup(new ConfigurationBuilder().AddInMemoryCollection(
-            new Dictionary<string, string?> { ["Authority"] = "https://identity.test" }).Build())
-            .ConfigureServices(services);
-        var logger = new CapturingLogger<PikaNoteAPI.Startup>();
-        services.AddSingleton<ILogger<PikaNoteAPI.Startup>>(logger);
-        using var provider = services.BuildServiceProvider();
-        var policy = await provider.GetRequiredService<IAuthorizationPolicyProvider>()
-            .GetPolicyAsync("AdministratorOrModerator");
-        var context = new DefaultHttpContext { RequestServices = provider };
-        context.SetEndpoint(new Endpoint(_ => Task.CompletedTask,
-            new EndpointMetadataCollection(new ControllerActionDescriptor
-            {
-                ControllerTypeInfo = typeof(AttachmentController).GetTypeInfo()
-            }), "attachments"));
-        var payload = new JwtPayload
-        {
-            ["realm_access"] = new Dictionary<string, object> { ["roles"] = new[] { role } },
-            ["aud"] = "pika-core"
-        };
-        var token = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(), payload));
-        context.Request.Headers.Cookie = ".AspNet.Identity=" + token;
-        var middleware = new MapJwtClaimsToIdentityMiddleware(_ => Task.CompletedTask);
-        await middleware.InvokeAsync(context);
-        var result = await provider.GetRequiredService<IAuthorizationService>()
-            .AuthorizeAsync(context.User, context, policy!);
-        Assert.Equal(allowed, result.Succeeded);
-        if (allowed)
-            Assert.Empty(logger.Messages);
-        else
-        {
-            Assert.Contains(logger.Messages, message =>
-                message.Contains("Attachment role policy denied") && !message.Contains(token));
-            Assert.Equal(context.TraceIdentifier, context.Response.Headers["X-Pika-Auth-Diagnostic-Id"].ToString());
-            Assert.Contains(logger.Messages, message => message.Contains($"Diagnostic ID: {context.TraceIdentifier}"));
-            Assert.Contains(logger.Messages, message =>
-                message.Contains("realm_access present: True") &&
-                message.Contains("required role mapped: False") &&
-                message.Contains($"required role mapped ignoring case: {role == "administrator"}"));
-        }
-    }
-
-    [Theory]
     [InlineData("{\"exp\":1796345476,\"iat\":1796345356,\"aud\":\"pika-core\",\"realm_access\":{\"roles\":[\"Administrator\"]},\"typ\":\"Bearer\"}")]
     [InlineData("{\"aud\":\"pika-core\",\"realm_access\":{\"roles\":[\"Administrator\"]},\"typ\":\"Bearer\",\"iat\":1796345356,\"exp\":1796345476}")]
-    public async Task RawKeycloakPayloadPreservesRolesAndDatesRegardlessOfClaimOrder(string json)
+    public void RawKeycloakPayloadPreservesDatesRegardlessOfClaimOrder(string json)
     {
         var encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -199,14 +124,6 @@ public class AttachmentContractTests
         Assert.Equal(1796345356L, iat);
         Assert.True(JwtPayloadReader.TryGetNumericDate(document.RootElement, "exp", out var exp));
         Assert.Equal(1796345476L, exp);
-        var context = new DefaultHttpContext();
-        context.Request.Headers.Cookie = ".AspNet.Identity=" + token;
-        await new MapJwtClaimsToIdentityMiddleware(_ => Task.CompletedTask).InvokeAsync(context);
-        Assert.True(context.User.IsInRole("Administrator"));
-        var diagnostics = Assert.IsType<RoleMappingDiagnostics>(context.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey]);
-        Assert.True(diagnostics.HasIat);
-        Assert.True(diagnostics.RealmAccessInPayload);
-        Assert.True(diagnostics.RequiredRoleMapped);
     }
 
     [Fact]
@@ -217,42 +134,6 @@ public class AttachmentContractTests
         Assert.Throws<FormatException>(() => JwtPayloadReader.Read("eyJhbGciOiJub25lIn0." + payload + "."));
     }
 
-    [Fact]
-    public async Task RoleDiagnosticsDoNotClaimMissingRealmAccessWasMapped()
-    {
-        var context = new DefaultHttpContext();
-        var token = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(),
-            new JwtPayload { ["aud"] = "pika-core" }));
-        context.Request.Headers.Cookie = ".AspNet.Identity=" + token;
-        await new MapJwtClaimsToIdentityMiddleware(_ => Task.CompletedTask).InvokeAsync(context);
-        var diagnostics = Assert.IsType<RoleMappingDiagnostics>(context.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey]);
-        Assert.False(diagnostics.RealmAccessInPayload);
-        Assert.True(diagnostics.AudienceInPayload);
-        Assert.False(diagnostics.RealmAccessPresent);
-        Assert.False(diagnostics.RealmRolesPresent);
-        Assert.False(diagnostics.RequiredRoleMapped);
-        Assert.False(diagnostics.CaseInsensitiveRoleMapped);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task DuplicateIdentityCookiesAreCountedWithoutLoggingTheirValues(bool adminFirst)
-    {
-        var noRoles = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(),
-            new JwtPayload { ["aud"] = "pika-core" }));
-        var admin = new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(new JwtHeader(),
-            new JwtPayload { ["realm_access"] = new Dictionary<string, object> { ["roles"] = new[] { "Administrator" } } }));
-        var context = new DefaultHttpContext();
-        var first = adminFirst ? admin : noRoles;
-        var second = adminFirst ? noRoles : admin;
-        context.Request.Headers.Cookie = $".AspNet.Identity={first}; .AspNet.Identity={second}; .AspNet.Identity.Refresh=refresh";
-        Assert.Equal(2, PikaNoteAPI.Startup.CountIdentityCookies(context.Request));
-        await new MapJwtClaimsToIdentityMiddleware(_ => Task.CompletedTask).InvokeAsync(context);
-        var diagnostics = Assert.IsType<RoleMappingDiagnostics>(context.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey]);
-        Assert.Equal(!adminFirst, diagnostics.RealmAccessInPayload);
-        Assert.Equal(!adminFirst, diagnostics.RequiredRoleMapped);
-    }
 }
 
 public class CapturingLogger<T> : ILogger<T>
@@ -277,11 +158,11 @@ public class FailingNotes(int status) : INotes
     public Task<bool> Remove(string id) => throw new NotSupportedException();
     public Task<bool> UpdateNoteAsUser(NoteAddUpdateDto note, string id, string token) => throw new NotSupportedException();
     public Task<IList<NoteDocument>> FindByDate(DateTime date, IList<NoteDocument> notes = null!) => throw new NotSupportedException();
-    public Task<NoteDTO?> GetNoteByIdAsUser(string token, string id) => throw new NotSupportedException();
+    public virtual Task<NoteDTO?> GetNoteByIdAsUser(string token, string id) => throw new NotSupportedException();
     public Task<IList<NoteDocument>> GetNotesAsUser(string token, string bucketId, int offset, int pageSize, int order) => throw new NotSupportedException();
     public Task<IList<NoteDocument>> SearchNotes(string token, string bucketId, string query, int maxResults = 20, int page = 1) => throw new NotSupportedException();
-    public bool HasSecurityConfigured() => throw new NotSupportedException();
-    public void ConfigureSecurityService(ISecurityService securityService) => throw new NotSupportedException();
+    public virtual bool HasSecurityConfigured() => throw new NotSupportedException();
+    public virtual void ConfigureSecurityService(ISecurityService securityService) => throw new NotSupportedException();
     public void ConfigureNoteStorageHttpClient(NoteStorageHttpClient client) => throw new NotSupportedException();
 }
 
