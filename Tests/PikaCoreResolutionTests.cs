@@ -89,7 +89,8 @@ public class PikaCoreResolutionTests
         var result = Assert.IsType<ObjectResult>(await fixture.Controller.ResolveReference(request));
         Assert.Equal(503, result.StatusCode);
         Assert.Equal("identity_unavailable", Property(result.Value!, "code"));
-        Assert.Contains(fixture.Logs, message => message.Contains("UserTokenAudience is not configured"));
+        Assert.Contains(fixture.Logs, message => message.Contains("Reason=user_token_audience_missing")
+            && message.Contains("TraceId="));
         Assert.DoesNotContain(fixture.Logs, message => message.Contains(request.UserToken));
     }
 
@@ -98,11 +99,12 @@ public class PikaCoreResolutionTests
     {
         var fixture = new Fixture();
         var request = fixture.Request("folder/file.txt");
-        request.UserToken = "unavailable";
+        request.UserToken = "unique-provider-failure-token";
         var result = Assert.IsType<ObjectResult>(await fixture.Controller.ResolveReference(request));
         Assert.Equal(503, result.StatusCode);
         Assert.Equal("identity_unavailable", Property(result.Value!, "code"));
-        Assert.Contains(fixture.Logs, message => message.Contains("OpenIddict error server_error"));
+        Assert.Contains(fixture.Logs, message => message.Contains("Stage=user_introspection")
+            && message.Contains("Reason=server_error") && message.Contains("TraceId="));
         Assert.DoesNotContain(fixture.Logs, message => message.Contains("private-provider-description"));
         Assert.DoesNotContain(fixture.Logs, message => message.Contains(request.UserToken));
     }
@@ -207,7 +209,7 @@ public class PikaCoreResolutionTests
             var authentication = Assert.IsType<ProcessAuthenticationContext>(context);
             if (authentication.AccessToken == "invalid")
                 authentication.Reject(error: "invalid_token");
-            else if (authentication.AccessToken == "unavailable")
+            else if (authentication.AccessToken == "unique-provider-failure-token")
                 authentication.Reject(error: "server_error", description: "private-provider-description");
             else
                 authentication.AccessTokenPrincipal = principal.Clone();

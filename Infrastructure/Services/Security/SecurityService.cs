@@ -72,76 +72,6 @@ public class SecurityService : ISecurityService
         return result;
     }
     
-    public async Task<TokenValidationResult> CheckTokenValidityAsync(string? identityCookie)
-    {
-        if (string.IsNullOrEmpty(identityCookie))
-        {
-            return TokenValidationResult.Failure();
-        }
-
-        try
-        {
-            using var document = JwtPayloadReader.Read(identityCookie);
-            if (!JwtPayloadReader.TryGetNumericDate(document.RootElement, "exp", out var exp)
-                || exp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
-            {
-                _logger.LogWarning("CheckTokenValidity: access token expiration missing, invalid or elapsed");
-                return TokenValidationResult.Failure();
-            }
-        }
-        catch (Exception)
-        {
-            _logger.LogWarning("CheckTokenValidity: failed to parse JWT");
-            return TokenValidationResult.Failure();
-        }
-
-        try
-        {
-            var cookieContainer = new CookieContainer();
-            var httpHandler = new HttpClientHandler { CookieContainer = cookieContainer, AllowAutoRedirect = false };
-            using var httpClient = new HttpClient(httpHandler)
-            {
-                BaseAddress = new Uri(_configuration.GetConnectionString("PikaCore"))
-            };
-            cookieContainer.Add(httpClient.BaseAddress!, new Cookie(".AspNet.Identity", identityCookie, "/"));
-
-            var response = await httpClient.GetAsync("/Identity/Gateway/Status");
-
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogWarning("CheckTokenValidity: PikaCore Status returned non-success status {StatusCode}", (int)response.StatusCode);
-                return response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-                    ? TokenValidationResult.Failure()
-                    : TokenValidationResult.Unavailable();
-            }
-
-            var body = await response.Content.ReadAsStringAsync();
-            return ParseStatusResponse(body);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("CheckTokenValidity: PikaCore Status call failed ({FailureType})", ex.GetType().Name);
-            return TokenValidationResult.Unavailable();
-        }
-    }
-
-    internal static TokenValidationResult ParseStatusResponse(string body)
-    {
-        using var doc = JsonDocument.Parse(body);
-        var root = doc.RootElement;
-        if (root.ValueKind != JsonValueKind.Object
-            || !root.TryGetProperty("isAuthenticated", out var auth)
-            || auth.ValueKind is not (JsonValueKind.True or JsonValueKind.False)
-            || !root.TryGetProperty("username", out var username)
-            || username.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
-            return TokenValidationResult.Unavailable();
-        if (!auth.GetBoolean())
-            return TokenValidationResult.Failure();
-        return username.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(username.GetString())
-            ? TokenValidationResult.Success()
-            : TokenValidationResult.Unavailable();
-    }
-
     public async Task<TokenValidationResult> RefreshTokenAsync(string? identityCookie, string? refreshCookie)
     {
         if (string.IsNullOrEmpty(refreshCookie))
@@ -153,16 +83,12 @@ public class SecurityService : ISecurityService
         try
         {
             var cookieContainer = new CookieContainer();
-            var httpHandler = new HttpClientHandler { CookieContainer = cookieContainer };
+            var httpHandler = new HttpClientHandler { CookieContainer = cookieContainer, AllowAutoRedirect = false };
             using var httpClient = new HttpClient(httpHandler)
             {
                 BaseAddress = new Uri(_configuration.GetConnectionString("PikaCore"))
             };
-            if (!string.IsNullOrEmpty(identityCookie))
-            {
-                cookieContainer.Add(httpClient.BaseAddress!, new Cookie(".AspNet.Identity", identityCookie));
-            }
-            cookieContainer.Add(httpClient.BaseAddress!, new Cookie(".AspNet.Identity.Refresh", refreshCookie));
+            cookieContainer.Add(httpClient.BaseAddress!, new Cookie(".AspNet.Identity.Refresh", refreshCookie, "/"));
 
             var refreshResponse = await httpClient.PostAsync("/Identity/Gateway/Refresh", null);
             _logger.LogDebug("RefreshToken: Refresh call returned {StatusCode}", (int)refreshResponse.StatusCode);
@@ -170,7 +96,9 @@ public class SecurityService : ISecurityService
             if (!refreshResponse.IsSuccessStatusCode)
             {
                 _logger.LogWarning("RefreshToken: Refresh endpoint returned non-success status {StatusCode}", (int)refreshResponse.StatusCode);
-                return TokenValidationResult.Failure();
+                return refreshResponse.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    ? TokenValidationResult.Failure()
+                    : TokenValidationResult.Unavailable();
             }
 
             string? newAccessToken = null;
@@ -198,12 +126,12 @@ public class SecurityService : ISecurityService
             }
 
             _logger.LogWarning("RefreshToken: No new tokens found in Set-Cookie headers");
-            return TokenValidationResult.Failure();
+            return TokenValidationResult.Unavailable();
         }
         catch (Exception ex)
         {
             _logger.LogWarning("RefreshToken: PikaCore Refresh call failed ({FailureType})", ex.GetType().Name);
-            return TokenValidationResult.Failure();
+            return TokenValidationResult.Unavailable();
         }
     }
 }

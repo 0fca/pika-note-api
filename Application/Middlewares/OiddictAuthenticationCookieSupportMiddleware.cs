@@ -14,7 +14,7 @@ public class OiddictAuthenticationCookieSupportMiddleware
 
    public async Task InvokeAsync(HttpContext context)
    {
-      if (context.Request.Cookies.ContainsKey(".AspNet.Identity"))
+      if (Startup.CountIdentityCookies(context.Request) > 0)
       {
          var token = context.Request.Cookies[".AspNet.Identity"];
          context.Request.Headers["Authorization"] =

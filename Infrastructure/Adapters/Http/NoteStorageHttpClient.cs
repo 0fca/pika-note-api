@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Microsoft.AspNetCore.WebUtilities;
 using OpenIddict.Client;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
@@ -43,8 +44,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         using var http = await this.CreateAuthenticatedClient();
         var httpRequest = new HttpRequestMessage
         {
-            RequestUri = new Uri(http.BaseAddress?.AbsoluteUri
-                                 + $"/NoteStorage?bucketId={bucketId}&objectName={objectName}&token={token}"),
+            RequestUri = CreateUserStorageUri(http.BaseAddress!, "NoteStorage", token, bucketId, objectName),
             Method = HttpMethod.Post,
             Content = new StringContent( JsonSerializer.Serialize(new { name=humanName, content }), encoding: Encoding.UTF8, mediaType: "application/json" )
 
@@ -75,8 +75,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         using var http = await this.CreateAuthenticatedClient();
         var httpRequest = new HttpRequestMessage
         {
-            RequestUri = new Uri(http.BaseAddress?.AbsoluteUri
-                                 + $"/NoteStorage?bucketId={bucketId}&objectName={objectName}&token={token}"),
+            RequestUri = CreateUserStorageUri(http.BaseAddress!, "NoteStorage", token, bucketId, objectName),
             Method = HttpMethod.Put,
             Content = new StringContent(JsonSerializer.Serialize(new { name = humanName, content }), encoding: Encoding.UTF8, mediaType: "application/json")
 
@@ -103,8 +102,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         
         var response = await http.SendAsync(new HttpRequestMessage
         {
-            RequestUri = new Uri(http.BaseAddress?.AbsoluteUri
-                                 +$"/NoteStorage/Content?bucketId={bucketId}&objectName={objectName}&token={token}"),
+            RequestUri = CreateUserStorageUri(http.BaseAddress!, "NoteStorage/Content", token, bucketId, objectName),
             Method = HttpMethod.Get
         });
         try
@@ -273,8 +271,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
 
         var response = await http.SendAsync(new HttpRequestMessage
         {
-            RequestUri = new Uri(http.BaseAddress?.AbsoluteUri
-                                 + $"/NoteStorage/Buckets?token={token}"),
+            RequestUri = CreateUserStorageUri(http.BaseAddress!, "NoteStorage/Buckets", token),
             Method = HttpMethod.Get
         });
         try
@@ -288,6 +285,17 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         {
             return [];
         }
+    }
+
+    internal static Uri CreateUserStorageUri(Uri baseAddress, string path, string token,
+        string? bucketId = null, string? objectName = null)
+    {
+        var parameters = new Dictionary<string, string?> { ["token"] = token };
+        if (bucketId is not null)
+            parameters["bucketId"] = bucketId;
+        if (objectName is not null)
+            parameters["objectName"] = objectName;
+        return new Uri(QueryHelpers.AddQueryString($"{baseAddress.AbsoluteUri.TrimEnd('/')}/{path}", parameters));
     }
 
     private async Task<HttpClient> CreateAuthenticatedClient()

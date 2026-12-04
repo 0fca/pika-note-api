@@ -1,6 +1,6 @@
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Mvc;
-using PikaNoteAPI.Application.Filters;
+using Microsoft.AspNetCore.Authorization;
 using PikaNoteAPI.Infrastructure.Services.Chat;
 
 namespace PikaNoteAPI.Application.Controllers;
@@ -15,7 +15,7 @@ public class ChatToolController : Controller
         _chatToolService = chatToolService;
     }
 
-    [PikaCoreAuthorize]
+    [Authorize]
     [HttpGet]
     [Route("[action]")]
     public async Task<IActionResult> Available()
@@ -24,7 +24,7 @@ public class ChatToolController : Controller
         return Ok(new { tools });
     }
 
-    [PikaCoreAuthorize]
+    [Authorize]
     [HttpPost]
     [Route("[action]")]
     public async Task<IActionResult> Validate([FromBody] ValidateToolRequest request)

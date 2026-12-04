@@ -1,14 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Security.Claims;
 using System.Text.Json;
 
 namespace PikaNoteAPI.Infrastructure.Services.Security;
 
-// Reads claims without IdentityModel's JWT payload materialization.
-// This is decoding only, not signature validation. The existing remote
-// PikaCore authorization filter remains mandatory on protected endpoints.
+// Decoding only; never use these values to authenticate or authorize users.
 internal static class JwtPayloadReader
 {
     internal static JsonDocument Read(string token)
@@ -69,29 +66,4 @@ internal static class JwtPayloadReader
                 long.TryParse(claim.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value));
     }
 
-    internal static string TokenType(JsonElement payload) =>
-        payload.TryGetProperty("typ", out var value) && value.ValueKind == JsonValueKind.String
-            && value.GetString() is "Bearer" or "Refresh" or "Offline" ? value.GetString()! : "other";
-
-    internal static void AddClaims(List<Claim> claims, string name, JsonElement value)
-    {
-        if (value.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in value.EnumerateArray())
-                AddClaims(claims, name, item);
-            return;
-        }
-        claims.Add(new Claim(name, value.ValueKind == JsonValueKind.String
-            ? value.GetString()! : value.GetRawText()));
-    }
-
-    internal static void AddRealmRoles(List<Claim> claims, JsonElement value)
-    {
-        if (value.ValueKind != JsonValueKind.Object ||
-            !value.TryGetProperty("roles", out var roles) || roles.ValueKind != JsonValueKind.Array)
-            return;
-        foreach (var role in roles.EnumerateArray())
-            if (role.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(role.GetString()))
-                claims.Add(new Claim(ClaimTypes.Role, role.GetString()!));
-    }
 }

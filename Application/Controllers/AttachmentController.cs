@@ -4,10 +4,10 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
-using PikaNoteAPI.Application.Filters;
 using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Infrastructure.Adapters.Http;
+using PikaNoteAPI.Infrastructure.Services.Security;
 using PikaNoteAPI.Models;
 
 namespace PikaNoteAPI.Application.Controllers;
@@ -16,7 +16,6 @@ namespace PikaNoteAPI.Application.Controllers;
 [Route("/notes/{noteId}/attachments")]
 [Consumes("application/json")]
 [EnableCors("Base")]
-[PikaCoreAuthorize]
 [Authorize(Policy = "AdministratorOrModerator")]
 public sealed class AttachmentController(
     INotes notes,
@@ -25,7 +24,7 @@ public sealed class AttachmentController(
     [HttpGet]
     public async Task<IActionResult> List(string noteId, [FromQuery] bool metadataOnly = false)
     {
-        var token = HttpContext.Request.Cookies[".AspNet.Identity"];
+        var token = ValidatedUserCredential.Get(HttpContext);
         if (string.IsNullOrWhiteSpace(token))
         {
             return Unauthorized();
@@ -47,7 +46,7 @@ public sealed class AttachmentController(
     [HttpPost]
     public async Task<IActionResult> Add(string noteId, [FromBody] AddAttachmentDto? input, [FromQuery] bool metadataOnly = false)
     {
-        var token = HttpContext.Request.Cookies[".AspNet.Identity"];
+        var token = ValidatedUserCredential.Get(HttpContext);
         if (string.IsNullOrWhiteSpace(token))
         {
             return Unauthorized();
@@ -85,7 +84,7 @@ public sealed class AttachmentController(
     [HttpGet("{attachmentId}/actions")]
     public async Task<IActionResult> Actions(string noteId, string attachmentId, [FromQuery] string? purpose = null)
     {
-        var token = HttpContext.Request.Cookies[".AspNet.Identity"];
+        var token = ValidatedUserCredential.Get(HttpContext);
         if (string.IsNullOrWhiteSpace(token))
         {
             return Unauthorized();
