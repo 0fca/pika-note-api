@@ -170,6 +170,14 @@ namespace PikaNoteAPI
 
         public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
         {
+            if (Configuration.GetValue<bool>("Keycloak:Diagnostics:Enabled"))
+            {
+                var logger = app.ApplicationServices.GetRequiredService<ILogger<Startup>>();
+                logger.LogWarning("JWT parser assemblies: Jwt={Jwt}, Tokens={Tokens}, JsonWebTokens={JsonWebTokens}",
+                    typeof(System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler).Assembly.FullName,
+                    typeof(Microsoft.IdentityModel.Tokens.SecurityToken).Assembly.FullName,
+                    typeof(Microsoft.IdentityModel.JsonWebTokens.JsonWebToken).Assembly.FullName);
+            }
             app.UseConfigureNotesStorageHttpClient();
             app.UseRouting();
             app.UseOiddictAuthenticationCookieSupport();

@@ -81,17 +81,11 @@ public class SecurityService : ISecurityService
 
         try
         {
-            var handler = new JwtSecurityTokenHandler();
-            var jsonToken = handler.ReadToken(identityCookie);
-            var jwst = jsonToken as JwtSecurityToken;
-            if (jwst == null)
+            using var document = JwtPayloadReader.Read(identityCookie);
+            if (!JwtPayloadReader.TryGetNumericDate(document.RootElement, "exp", out var exp)
+                || exp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             {
-                _logger.LogWarning("CheckTokenValidity: failed to parse JWT from identity cookie");
-                return TokenValidationResult.Failure();
-            }
-            if (jwst.ValidTo <= DateTime.UtcNow)
-            {
-                _logger.LogWarning("CheckTokenValidity: access token expired at {ValidTo}", jwst.ValidTo);
+                _logger.LogWarning("CheckTokenValidity: access token expiration missing, invalid or elapsed");
                 return TokenValidationResult.Failure();
             }
         }

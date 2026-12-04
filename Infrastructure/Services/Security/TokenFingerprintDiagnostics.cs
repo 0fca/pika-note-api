@@ -23,6 +23,11 @@ internal static class TokenFingerprintDiagnostics
         var fingerprint = Fingerprint(token);
         try
         {
+            using var document = JwtPayloadReader.Read(token);
+            var raw = document.RootElement;
+            logger.LogWarning("JWT raw trace: Stage={Stage}, TraceId={TraceId}, Fingerprint={Fingerprint}, Type={Type}, HasIat={HasIat}, HasExp={HasExp}, HasRealmAccess={HasRealmAccess}, HasAudience={HasAudience}",
+                stage, traceId, fingerprint, JwtPayloadReader.TokenType(raw), raw.TryGetProperty("iat", out _),
+                raw.TryGetProperty("exp", out _), raw.TryGetProperty("realm_access", out _), raw.TryGetProperty("aud", out _));
             var jwt = new JwtSecurityTokenHandler().ReadJwtToken(token);
             var type = jwt.Payload.TryGetValue("typ", out var value) && value is string typ
                 && typ is "Bearer" or "Refresh" or "Offline" ? typ : "other";
@@ -32,7 +37,7 @@ internal static class TokenFingerprintDiagnostics
         }
         catch (Exception ex)
         {
-            logger.LogWarning("JWT trace: Stage={Stage}, TraceId={TraceId}, Fingerprint={Fingerprint}, ParseFailure={FailureType}", stage, traceId, fingerprint, ex.GetType().Name);
+            logger.LogWarning("JWT trace: Stage={Stage}, TraceId={TraceId}, Fingerprint={Fingerprint}, ComparisonParseFailure={FailureType}", stage, traceId, fingerprint, ex.GetType().Name);
         }
     }
 }

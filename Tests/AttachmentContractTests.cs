@@ -186,6 +186,37 @@ public class AttachmentContractTests
         }
     }
 
+    [Theory]
+    [InlineData("{\"exp\":1796345476,\"iat\":1796345356,\"aud\":\"pika-core\",\"realm_access\":{\"roles\":[\"Administrator\"]},\"typ\":\"Bearer\"}")]
+    [InlineData("{\"aud\":\"pika-core\",\"realm_access\":{\"roles\":[\"Administrator\"]},\"typ\":\"Bearer\",\"iat\":1796345356,\"exp\":1796345476}")]
+    public async Task RawKeycloakPayloadPreservesRolesAndDatesRegardlessOfClaimOrder(string json)
+    {
+        var encoded = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var token = "eyJhbGciOiJub25lIn0." + encoded + ".";
+        using var document = JwtPayloadReader.Read(token);
+        Assert.True(JwtPayloadReader.TryGetNumericDate(document.RootElement, "iat", out var iat));
+        Assert.Equal(1796345356L, iat);
+        Assert.True(JwtPayloadReader.TryGetNumericDate(document.RootElement, "exp", out var exp));
+        Assert.Equal(1796345476L, exp);
+        var context = new DefaultHttpContext();
+        context.Request.Headers.Cookie = ".AspNet.Identity=" + token;
+        await new MapJwtClaimsToIdentityMiddleware(_ => Task.CompletedTask).InvokeAsync(context);
+        Assert.True(context.User.IsInRole("Administrator"));
+        var diagnostics = Assert.IsType<RoleMappingDiagnostics>(context.Items[MapJwtClaimsToIdentityMiddleware.RoleDiagnosticsKey]);
+        Assert.True(diagnostics.HasIat);
+        Assert.True(diagnostics.RealmAccessInPayload);
+        Assert.True(diagnostics.RequiredRoleMapped);
+    }
+
+    [Fact]
+    public void DuplicateClaimNamesAreRejected()
+    {
+        var payload = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
+            "{\"aud\":\"first\",\"aud\":\"second\"}")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        Assert.Throws<FormatException>(() => JwtPayloadReader.Read("eyJhbGciOiJub25lIn0." + payload + "."));
+    }
+
     [Fact]
     public async Task RoleDiagnosticsDoNotClaimMissingRealmAccessWasMapped()
     {

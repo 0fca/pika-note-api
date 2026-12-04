@@ -44,22 +44,21 @@ public class EnsureJwtBearerValidMiddleware
             return;
         }
 
-        var handler = new JwtSecurityTokenHandler();
-        JwtSecurityToken? jwst;
+        long exp;
+        bool hasExpiration;
         try
         {
-            jwst = handler.ReadToken(token) as JwtSecurityToken;
-            if (jwst == null) throw new ArgumentException("Invalid JWT");
+            using var document = JwtPayloadReader.Read(token);
+            hasExpiration = JwtPayloadReader.TryGetNumericDate(document.RootElement, "exp", out exp);
         }
-        catch (Exception ex) when (ex is ArgumentException or Microsoft.IdentityModel.Tokens.SecurityTokenException)
+        catch (Exception ex) when (ex is FormatException or System.Text.Json.JsonException)
         {
             _logger.LogWarning("Token cannot be parsed, returning 401");
             context.Response.StatusCode = 401;
             return;
         }
 
-        var expClaim = jwst.Claims.FirstOrDefault(c => c.Type == "exp")?.Value;
-        if (expClaim == null || !long.TryParse(expClaim, out var exp))
+        if (!hasExpiration)
         {
             _logger.LogWarning("Token is invalid ('exp' claim), returning 401");
             context.Response.Cookies.Delete(".AspNet.Identity", new CookieOptions

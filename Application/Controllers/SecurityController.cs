@@ -124,29 +124,26 @@ public class SecurityController : Controller
         }
 
         TimeSpan fallback = TimeSpan.FromSeconds(cookieBufferSeconds);
-        System.IdentityModel.Tokens.Jwt.JwtSecurityToken jwt;
+        if (string.IsNullOrEmpty(accessToken))
+            return fallback;
+
+        long iat;
+        long exp;
         try
         {
-            var handler = new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler();
-            if (handler.ReadToken(accessToken) is not System.IdentityModel.Tokens.Jwt.JwtSecurityToken parsedToken)
+            using var document = JwtPayloadReader.Read(accessToken);
+            var payload = document.RootElement;
+            var hasIat = JwtPayloadReader.TryGetNumericDate(payload, "iat", out iat);
+            var hasExp = JwtPayloadReader.TryGetNumericDate(payload, "exp", out exp);
+            if (!hasIat || !hasExp)
             {
-                _logger.LogWarning("Using fallback, whatever passed as accessToken wouldnt match type definition");
+                _logger.LogWarning("Using fallback cookie lifetime: iat or exp missing or invalid (HasIat={HasIat}, HasExp={HasExp})", hasIat, hasExp);
                 return fallback;
             }
-
-            jwt = parsedToken;
         }
-        catch (ArgumentException e)
+        catch (Exception ex) when (ex is FormatException or JsonException)
         {
-            _logger.LogWarning("Using fallback cookie lifetime: JWT parsing failed ({FailureType})", e.GetType().Name);
-            return fallback;
-        }
-
-        var iatClaim = jwt.Claims.FirstOrDefault(c => c.Type == "iat")?.Value;
-        var expClaim = jwt.Claims.FirstOrDefault(c => c.Type == "exp")?.Value;
-        if (!long.TryParse(iatClaim, out long iat) || !long.TryParse(expClaim, out long exp))
-        {
-            _logger.LogWarning("Using fallback cookie lifetime: iat or exp missing or invalid (HasIat={HasIat}, HasExp={HasExp})", iatClaim is not null, expClaim is not null);
+            _logger.LogWarning("Using fallback cookie lifetime: JWT parsing failed ({FailureType})", ex.GetType().Name);
             return fallback;
         }
 
