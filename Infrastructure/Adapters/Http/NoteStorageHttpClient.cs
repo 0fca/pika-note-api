@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Security.Authentication;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -13,6 +14,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using OpenIddict.Client;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
+using PikaNoteAPI.Infrastructure.Services.Pdf;
 
 namespace PikaNoteAPI.Infrastructure.Adapters.Http;
 
@@ -285,6 +287,39 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         {
             return [];
         }
+    }
+
+    public async Task<PdfCoreReceipt> StorePdf(string token, PdfCoreUpload upload, CancellationToken cancellationToken)
+    {
+        using var http = await CreateAuthenticatedClient();
+        using var body = new StringContent(JsonSerializer.Serialize(new
+        {
+            upload.BucketId, upload.NoteId, upload.ExportId, upload.FileName,
+            upload.ContentSha256, upload.Content, userToken = token
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web)), Encoding.UTF8, "application/json");
+        using var response = await http.PostAsync(
+            $"{http.BaseAddress!.AbsoluteUri.TrimEnd('/')}/NotePdfStorage/Store", body, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            var status = response.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized => 401,
+                HttpStatusCode.Forbidden => 403,
+                HttpStatusCode.Conflict => 409,
+                HttpStatusCode.RequestEntityTooLarge => 413,
+                HttpStatusCode.NotFound => 404,
+                HttpStatusCode.ServiceUnavailable => 503,
+                _ => 502
+            };
+            throw new PdfExportException(status, "core_storage_failed", "The PDF could not be stored in Pika Core.");
+        }
+        var result = await JsonSerializer.DeserializeAsync<PdfCoreReceipt>(
+            await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+        if (result is not { Stored: true } || string.IsNullOrWhiteSpace(result.ObjectPath)
+            || string.IsNullOrWhiteSpace(result.DisplayName)
+            || result.ContentType != "application/pdf" || result.Size <= 0)
+            throw new PdfExportException(502, "invalid_storage_receipt", "Pika Core did not confirm durable PDF storage.");
+        return result;
     }
 
     internal static Uri CreateUserStorageUri(Uri baseAddress, string path, string token,

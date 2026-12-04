@@ -2,10 +2,12 @@ using System.Collections.Concurrent;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Http.Json;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -27,6 +29,7 @@ using PikaNoteAPI.Application.Middlewares;
 using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Infrastructure.Services.Security;
+using PikaNoteAPI.Infrastructure.Services.Pdf;
 using Xunit;
 
 namespace PikaNoteAPI.Tests;
@@ -34,6 +37,59 @@ namespace PikaNoteAPI.Tests;
 public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fixture fixture)
     : IClassFixture<UserTokenAuthenticationTests.Fixture>
 {
+    [Fact]
+    public async Task PdfHttpWorkflowEnforcesRoleConsentOwnershipAndOneShotDownload()
+    {
+        var saved = new ExportAccess();
+        await using var api = await fixture.CreateApiAsync(configureServices: services =>
+            services.AddSingleton<INoteExportAccess>(saved));
+        using var client = Fixture.CreateClient(api);
+        async Task<HttpResponseMessage> Post(string path, string token, object body)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return await client.SendAsync(request);
+        }
+        var path = $"/notes/{saved.Note.Id}/pdf-exports";
+        using var denied = await Post(path, "active", new { });
+        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        Assert.Equal(0, saved.Reads);
+        using var warning = await Post(path, "administrator", new { });
+        Assert.Equal(HttpStatusCode.Conflict, warning.StatusCode);
+        using var challenge = JsonDocument.Parse(await warning.Content.ReadAsStringAsync());
+        var confirmation = challenge.RootElement.GetProperty("payload").GetProperty("confirmationToken").GetString();
+        using var otherConsent = await Post(path, "other-administrator", new { confirmationToken = confirmation });
+        Assert.Equal(HttpStatusCode.Conflict, otherConsent.StatusCode);
+        using var created = await Post(path, "administrator", new { confirmationToken = confirmation });
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var creation = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var id = creation.RootElement.GetProperty("payload").GetProperty("exportId").GetGuid();
+        var artifacts = api.Services.GetRequiredService<PdfArtifactStore>();
+        Assert.True(File.Exists(artifacts.PdfPath(id)));
+        using var idor = await Post($"{path}/{id}/download", "other-administrator", new { });
+        Assert.Equal(HttpStatusCode.NotFound, idor.StatusCode);
+        Assert.True(File.Exists(artifacts.PdfPath(id)));
+        using var download = await Post($"{path}/{id}/download", "administrator", new { });
+        Assert.Equal(HttpStatusCode.OK, download.StatusCode);
+        Assert.Equal("application/pdf", download.Content.Headers.ContentType!.MediaType);
+        Assert.Equal("%PDF-", Encoding.ASCII.GetString((await download.Content.ReadAsByteArrayAsync())[..5]));
+        Assert.False(File.Exists(artifacts.PdfPath(id)));
+        using var replay = await Post($"{path}/{id}/download", "administrator", new { });
+        Assert.Equal(HttpStatusCode.Conflict, replay.StatusCode);
+    }
+
+    private sealed class ExportAccess : INoteExportAccess
+    {
+        public AuthorizedExportNote Note { get; } = new(Guid.NewGuid().ToString(), Guid.NewGuid().ToString(),
+            "Saved title", "<p>Body</p><span data-pika-mask='1'><input type='password' value='Private PDF value'></span>", "note");
+        public int Reads { get; private set; }
+        public Task<AuthorizedExportNote?> ReadForExport(string token, string noteId)
+        {
+            Reads++;
+            return Task.FromResult<AuthorizedExportNote?>(noteId == Note.Id ? Note : null);
+        }
+    }
+
     [Theory]
     [InlineData("active", HttpStatusCode.OK)]
     [InlineData("audience-array", HttpStatusCode.OK)]
@@ -454,6 +510,7 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
         public string ServiceToken { get; } = new JwtSecurityTokenHandler().WriteToken(
             new JwtSecurityToken(expires: DateTime.UtcNow.AddMinutes(5)));
         private readonly X509Certificate2 _certificate = CreateCertificate();
+        private readonly string _pdfDirectory = Directory.CreateTempSubdirectory("pika-auth-pdf-").FullName;
         private WebApplication _identity = null!;
         private WebApplication _api = null!;
         private string _issuer = null!;
@@ -521,7 +578,8 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
 
         public async Task<WebApplication> CreateApiAsync(
             string? overrideKey = null, string? overrideValue = null, bool enableOpenIddictTrace = false,
-            Dictionary<string, string?>? additionalSettings = null)
+            Dictionary<string, string?>? additionalSettings = null,
+            Action<IServiceCollection>? configureServices = null)
         {
             var apiBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
@@ -535,7 +593,8 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
                 ["Authority"] = _issuer,
                 ["ClientId"] = "test-client",
                 ["ClientSecret"] = ClientSecret,
-                ["Authentication:Audience"] = "test-api"
+                ["Authentication:Audience"] = "test-api",
+                ["PdfExport:Directory"] = Path.Combine(_pdfDirectory, Guid.NewGuid().ToString("N"))
             };
             if (overrideKey is not null) settings[overrideKey] = overrideValue;
             if (additionalSettings is not null)
@@ -546,6 +605,7 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
             apiBuilder.Services.AddControllers().AddApplicationPart(typeof(NotesController).Assembly);
             apiBuilder.Services.AddSingleton<INotes>(new CapturingNotes(ForwardedTokens));
             apiBuilder.Services.AddSingleton(DispatchProxy.Create<IBuckets, NotesProxy>());
+            configureServices?.Invoke(apiBuilder.Services);
             if (enableOpenIddictTrace)
                 apiBuilder.Logging.AddFilter("OpenIddict", LogLevel.Trace);
             apiBuilder.Services.Configure<OpenIddictValidationSystemNetHttpOptions>(options =>
@@ -626,7 +686,7 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
             var response = new Dictionary<string, object>
             {
                 ["active"] = true,
-                ["sub"] = "test-user",
+                ["sub"] = token == "other-administrator" ? "other-user" : "test-user",
                 ["iss"] = token == "wrong-issuer" ? "https://wrong.example/" : _issuer,
                 ["aud"] = token == "wrong-audience" ? "other-api" : "test-api",
                 ["exp"] = DateTimeOffset.UtcNow.AddMinutes(token == "expired" ? -5 : 5).ToUnixTimeSeconds()
@@ -644,10 +704,10 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
                     "type-bearer" => "Bearer",
                     _ => "other"
                 };
-            if (token is "administrator" or "moderator" or "lowercase-role")
+            if (token is "administrator" or "other-administrator" or "moderator" or "lowercase-role")
                 response["realm_access"] = new { roles = new[] { token switch
                 {
-                    "administrator" => "Administrator",
+                    "administrator" or "other-administrator" => "Administrator",
                     "moderator" => "Moderator",
                     _ => "administrator"
                 } } };
@@ -686,6 +746,7 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
             if (_api is not null) await _api.DisposeAsync();
             if (_identity is not null) await _identity.DisposeAsync();
             _certificate.Dispose();
+            Directory.Delete(_pdfDirectory, true);
         }
 
         private sealed class CaptureLogs(

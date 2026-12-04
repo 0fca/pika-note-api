@@ -16,7 +16,7 @@ using PikaNoteAPI.Infrastructure.Services.Security;
 
 namespace PikaNoteAPI.Domain
 {
-    public class Notes : INotes
+    public class Notes : INotes, INoteExportAccess
     {
         private readonly INoteRepository _noteRepository;
         private readonly INoteFileRepository _noteFileRepository;
@@ -114,6 +114,17 @@ namespace PikaNoteAPI.Domain
             {
                 throw new ApplicationException($"An exception ocurred while downloading note: {e.Message}");
             }
+        }
+
+        public async Task<AuthorizedExportNote?> ReadForExport(string token, string noteId)
+        {
+            var note = await _noteRepository.FindByIdAsync(noteId);
+            if (note == null)
+                return null;
+            await AuthorizeAttachmentNote(token, note);
+            var content = await _noteFileRepository.GetNoteContentByIdAsUser(
+                token, note.MachineName, note.BucketId);
+            return new AuthorizedExportNote(note.Id, note.BucketId, note.HumanName, content, note.Type);
         }
 
         public async Task<IList<Note>> SearchNotes(string token, string bucketId, string query, int maxResults = 20, int page = 1)

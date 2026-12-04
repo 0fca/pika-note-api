@@ -10,6 +10,9 @@
     </PropertyGroup>
 
     <ItemGroup>
+        <PackageReference Include="PDFsharp-MigraDoc" Version="[6.2.4]" />
+        <PackageReference Include="AngleSharp" Version="[1.11.0]" />
+        <PackageReference Include="System.Security.Cryptography.Pkcs" Version="[10.0.15]" />
         <PackageReference Include="AutoMapper" Version="12.0.1" />
         <PackageReference Include="FromJson" Version="2.0.0" />
         <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.0" />
@@ -23,6 +26,16 @@
     </ItemGroup>
 
     <ItemGroup>
+        <EmbeddedResource Include="Infrastructure/Services/Pdf/Fonts/*.ttf" />
+        <Content Include="Infrastructure/Services/Pdf/Fonts/*LICENSE*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+        <Content Include="Infrastructure/Services/Pdf/*NOTICE*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <Content Remove="App_Data/pdf-exports/**" />
+        <None Remove="App_Data/pdf-exports/**" />
+        <Content Remove="Tests/**" />
+        <None Remove="Tests/**" />
         <Compile Remove="Tests/**/*.cs" />
         <_ContentIncludedByDefault Remove="ConsoleApp1\ConsoleApp1\obj\ConsoleApp1.csproj.nuget.dgspec.json" />
         <_ContentIncludedByDefault Remove="ConsoleApp1\ConsoleApp1\obj\project.assets.json" />
