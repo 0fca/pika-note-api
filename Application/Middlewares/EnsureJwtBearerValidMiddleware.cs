@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using PikaNoteAPI.Infrastructure.Services.Security;
 
 namespace PikaNoteAPI.Application.Middlewares;
 
