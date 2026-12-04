@@ -61,7 +61,9 @@ public sealed class AttachmentController(
 
         try
         {
+            logger.LogDebug("Attachment add started: TraceId={TraceId}, MetadataOnly={MetadataOnly}", HttpContext.TraceIdentifier, metadataOnly);
             var attachment = await notes.AddAttachment(token, noteId, input, metadataOnly);
+            logger.LogDebug("Attachment add completed: TraceId={TraceId}, Found={Found}", HttpContext.TraceIdentifier, attachment != null);
             return attachment == null
                 ? NotFound()
                 : Created($"/notes/{noteId}/attachments/{attachment.Id}",
@@ -115,7 +117,7 @@ public sealed class AttachmentController(
 
     private IActionResult AttachmentError(AttachmentRequestException exception)
     {
-        logger.LogWarning("Attachment request failed with {StatusCode}, code {Code}", exception.StatusCode, exception.Code);
+        logger.LogWarning("Attachment request failed: TraceId={TraceId}, Status={StatusCode}, Code={Code}", HttpContext.TraceIdentifier, exception.StatusCode, exception.Code);
         return StatusCode(exception.StatusCode, new ApiResponse
         {
             Success = false,

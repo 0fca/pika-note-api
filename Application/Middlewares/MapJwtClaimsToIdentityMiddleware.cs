@@ -71,7 +71,6 @@ public class MapJwtClaimsToIdentityMiddleware
 
             var mappedRoles = claims.Where(claim => claim.Type == ClaimTypes.Role).Select(claim => claim.Value).ToList();
             context.Items[RoleDiagnosticsKey] = new RoleMappingDiagnostics(
-                TokenFingerprintDiagnostics.Fingerprint(token),
                 payload.TryGetProperty("iat", out _),
                 JwtPayloadReader.TokenType(payload),
                 payload.TryGetProperty("realm_access", out _),
@@ -82,17 +81,13 @@ public class MapJwtClaimsToIdentityMiddleware
                 mappedRoles.Any(role => string.Equals(role, "Administrator", StringComparison.OrdinalIgnoreCase)
                                         || string.Equals(role, "Moderator", StringComparison.OrdinalIgnoreCase)));
 
-            // Optional diagnostics must not be required by middleware unit tests.
-            var services = context.RequestServices;
-            if (services?.GetService<IConfiguration>()?.GetValue<bool>("Keycloak:Diagnostics:Enabled") == true
-                && services.GetService<ILogger<MapJwtClaimsToIdentityMiddleware>>() is { } logger)
-                TokenFingerprintDiagnostics.Log(logger, "note.cookie.map.access", token, context.TraceIdentifier);
+
         }
         await _next(context);
     }
 }
 
 internal sealed record RoleMappingDiagnostics(
-    string? Fingerprint, bool HasIat, string TokenType,
+    bool HasIat, string TokenType,
     bool RealmAccessInPayload, bool AudienceInPayload, bool RealmAccessPresent, bool RealmRolesPresent,
     bool RequiredRoleMapped, bool CaseInsensitiveRoleMapped);

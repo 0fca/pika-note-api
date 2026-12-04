@@ -193,11 +193,6 @@ public class SecurityService : ISecurityService
 
             if (!string.IsNullOrEmpty(newAccessToken))
             {
-                if (_configuration.GetValue<bool>("Keycloak:Diagnostics:Enabled"))
-                {
-                    TokenFingerprintDiagnostics.Log(_logger, "note.core.response.access", newAccessToken);
-                    TokenFingerprintDiagnostics.Log(_logger, "note.core.response.refresh", newRefreshToken);
-                }
                 _logger.LogDebug("RefreshToken: Refresh succeeded, new tokens obtained from Set-Cookie headers");
                 return TokenValidationResult.Refreshed(newAccessToken, newRefreshToken);
             }

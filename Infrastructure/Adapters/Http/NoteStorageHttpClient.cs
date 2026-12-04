@@ -1,3 +1,4 @@
+using System.Linq;
 ﻿using System;
 using System.Collections.Generic;
 using System.Net;
@@ -189,6 +190,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
     {
         try
         {
+            _logger.LogDebug("Attachment resolution started: InitializeDownload={InitializeDownload}", initializeDownload);
             using var http = await CreateAuthenticatedClient();
             using var body = new StringContent(JsonSerializer.Serialize(new
             {
@@ -209,8 +211,16 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
                 }
                 catch (JsonException) { }
 
-                _logger.LogWarning("PikaCore attachment resolution failed with {StatusCode}, code {Code}",
-                    (int)response.StatusCode, code is "invalid_user_token" or "user_bucket_denied" or "object_not_found" or "identity_unavailable" or "invalid_reference" ? code : "unknown");
+                var safeCode = code is "invalid_user_token" or "user_bucket_denied" or "object_not_found"
+                    or "identity_unavailable" or "identity_key_unavailable" or "public_api_unavailable" or "invalid_reference"
+                    ? code : "unknown";
+                var coreTrace = response.Headers.TryGetValues("X-Pika-Attachment-Trace", out var traceValues)
+                    ? traceValues.FirstOrDefault() : null;
+                if (coreTrace is not null && (coreTrace.Length > 80 || !coreTrace.All(c =>
+                    char.IsAsciiLetterOrDigit(c) || c is ':' or '-' or '_')))
+                    coreTrace = null;
+                _logger.LogWarning("PikaCore attachment resolution failed: Status={StatusCode}, Code={Code}, CoreTraceId={CoreTraceId}, InitializeDownload={InitializeDownload}",
+                    (int)response.StatusCode, safeCode, coreTrace, initializeDownload);
                 throw (response.StatusCode, code) switch
                 {
                     (HttpStatusCode.Unauthorized, "invalid_user_token") =>
@@ -232,6 +242,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
             if (result == null || string.IsNullOrEmpty(result.ObjectId) || string.IsNullOrEmpty(result.IdentityVersion)
                 || (initializeDownload && (string.IsNullOrEmpty(result.StatusUrl) || string.IsNullOrEmpty(result.DownloadUrl))))
                 throw new AttachmentRequestException(502, "invalid_upstream_response", "PikaCore returned an invalid attachment response.");
+            _logger.LogDebug("Attachment resolution completed: InitializeDownload={InitializeDownload}", initializeDownload);
             return result;
         }
         catch (TaskCanceledException)

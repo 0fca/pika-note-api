@@ -62,11 +62,6 @@ public class SecurityController : Controller
             return Unauthorized();
         }
 
-        if (_configuration.GetValue<bool>("Keycloak:Diagnostics:Enabled"))
-        {
-            TokenFingerprintDiagnostics.Log(_logger, "note.refresh.in.access", identityCookie, HttpContext.TraceIdentifier);
-            TokenFingerprintDiagnostics.Log(_logger, "note.refresh.in.refresh", refreshCookie, HttpContext.TraceIdentifier);
-        }
 
         var result = await _securityService.RefreshTokenAsync(identityCookie, refreshCookie);
         if (!result.IsValid)
@@ -101,11 +96,6 @@ public class SecurityController : Controller
                 Domain = _configuration["CookieDomain"] ?? DefaultCookieDomain,
                 MaxAge = GetTokenLifetime(result.NewRefreshToken, RefreshMaxAgeSeconds) ?? DefaultRefreshMaxAge
             };
-            if (_configuration.GetValue<bool>("Keycloak:Diagnostics:Enabled"))
-            {
-                TokenFingerprintDiagnostics.Log(_logger, "note.cookie.issue.access", result.NewAccessToken, HttpContext.TraceIdentifier);
-                TokenFingerprintDiagnostics.Log(_logger, "note.cookie.issue.refresh", result.NewRefreshToken, HttpContext.TraceIdentifier);
-            }
             Response.Cookies.Append(".AspNet.Identity", result.NewAccessToken, cookieOptions);
             if (!string.IsNullOrEmpty(result.NewRefreshToken))
             {
