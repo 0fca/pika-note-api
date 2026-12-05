@@ -286,7 +286,6 @@ public sealed class PdfCoreStorageTests
         Assert.Equal(1, fixture.Uploads);
     }
 
-<<<<<<< HEAD
     [Fact]
     public async Task LostUploadResponseStillSucceedsWhenRemoteContentIsVerified()
     {
@@ -368,29 +367,6 @@ public sealed class PdfCoreStorageTests
         else
             Assert.Equal(content, uploaded);
         service.VerifyAll();
-=======
-    [Theory]
-    [InlineData(32)]
-    [InlineData(6 * 1024 * 1024)]
-    public async Task ConditionalUploadUsesOneSignedPutAtEveryPdfSize(int size)
-    {
-        var minio = new Mock<Minio.IMinioClient>();
-        minio.Setup(client => client.PresignedPutObjectAsync(It.IsAny<Minio.DataModel.Args.PresignedPutObjectArgs>()))
-            .ReturnsAsync("https://storage.test/signed?private-signature");
-        var calls = 0;
-        using var http = new HttpClient(new RequestHandler(async request =>
-        {
-            calls++;
-            Assert.Equal(HttpMethod.Put, request.Method);
-            Assert.Equal("*", Assert.Single(request.Headers.GetValues("If-None-Match")));
-            Assert.Equal("application/pdf", request.Content!.Headers.ContentType!.MediaType);
-            Assert.Equal(size, request.Content.Headers.ContentLength);
-            Assert.Equal(size, (await request.Content.ReadAsByteArrayAsync()).Length);
-            return new HttpResponseMessage(HttpStatusCode.OK);
-        }));
-        using var content = new MemoryStream(new byte[size]);
-        await PdfConditionalUpload.Put(minio.Object, http, "bucket", "export.pdf", content, "application/pdf");
-        Assert.Equal(1, calls);
     }
 
     [Theory]
@@ -398,18 +374,17 @@ public sealed class PdfCoreStorageTests
     [InlineData(HttpStatusCode.Conflict)]
     public async Task ConditionalPutCollisionsAreReconciledRatherThanOverwritten(HttpStatusCode status)
     {
-        var minio = new Mock<Minio.IMinioClient>();
-        minio.Setup(client => client.PresignedPutObjectAsync(It.IsAny<Minio.DataModel.Args.PresignedPutObjectArgs>()))
-            .ReturnsAsync("https://storage.test/signed");
-        var calls = 0;
-        using var http = new HttpClient(new RequestHandler(_ =>
+        using var fixture = new Fixture();
+        fixture.BeforeUpload = () =>
         {
-            calls++;
-            return Task.FromResult(new HttpResponseMessage(status));
-        }));
-        using var content = new MemoryStream(new byte[8]);
-        await PdfConditionalUpload.Put(minio.Object, http, "bucket", "export.pdf", content, "application/pdf");
-        Assert.Equal(1, calls);
+            fixture.StoredContent = fixture.Request.Content!.ToArray();
+            fixture.UploadedPath = $"notes/exports/{fixture.Request.NoteId}/{fixture.Request.ExportId}.pdf";
+            throw new HttpRequestException("collision", null, status);
+        };
+        Assert.Equal(200, Status(await fixture.Controller.Store(fixture.Request)));
+        fixture.Request.Content = null;
+        Assert.Equal(200, Status(await fixture.Controller.Store(fixture.Request)));
+        Assert.Equal(1, fixture.Uploads);
     }
 
     [Fact]
@@ -427,25 +402,18 @@ public sealed class PdfCoreStorageTests
     }
 
     [Theory]
-    [InlineData("<Error><Code>SignatureDoesNotMatch</Code><Message>private-signature</Message></Error>", "SignatureDoesNotMatch")]
-    [InlineData("<Error><Code>private-secret</Code></Error>", "unknown")]
-    [InlineData("<html>private-secret</html>", "unknown")]
-    [InlineData("<!DOCTYPE Error [<!ENTITY x 'private-secret'>]><Error><Code>&x;</Code></Error>", "unknown")]
-    public async Task RejectedPutExposesOnlySafeStatusAndAllowlistedStorageCode(string body, string expected)
+    [InlineData("<Error><Code>SignatureDoesNotMatch</Code><Message>private-signature</Message></Error>")]
+    [InlineData("<Error><Code>private-secret</Code></Error>")]
+    [InlineData("<html>private-secret</html>")]
+    [InlineData("<!DOCTYPE Error [<!ENTITY x 'private-secret'>]><Error><Code>&x;</Code></Error>")]
+    public async Task RejectedFacadeUploadExposesOnlySafeStorageError(string body)
     {
-        var minio = new Mock<Minio.IMinioClient>();
-        minio.Setup(client => client.PresignedPutObjectAsync(It.IsAny<Minio.DataModel.Args.PresignedPutObjectArgs>()))
-            .ReturnsAsync("https://storage.test/signed?private-signature");
-        using var http = new HttpClient(new RequestHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden)
-        {
-            Content = new StringContent(body)
-        })));
-        using var content = new MemoryStream(new byte[8]);
-        var error = await Assert.ThrowsAsync<PdfUploadRejectedException>(() =>
-            PdfConditionalUpload.Put(minio.Object, http, "bucket", "export.pdf", content, "application/pdf"));
-        Assert.Equal(HttpStatusCode.Forbidden, error.Status);
-        Assert.Equal(expected, error.StorageCode);
-        Assert.DoesNotContain("private", error.ToString());
+        using var fixture = new Fixture();
+        fixture.BeforeUpload = () => throw new HttpRequestException(body, null, HttpStatusCode.Forbidden);
+        var result = Assert.IsAssignableFrom<ObjectResult>(await fixture.Controller.Store(fixture.Request));
+        Assert.Equal(503, result.StatusCode);
+        Assert.Equal("storage_unavailable", Property<string>(result.Value!, "code"));
+        Assert.DoesNotContain("private", System.Text.Json.JsonSerializer.Serialize(result.Value));
     }
 
     [Theory]
@@ -454,14 +422,15 @@ public sealed class PdfCoreStorageTests
     public async Task RejectedPutIsNotPendingButAnAlreadyCommittedObjectStillReconciles(bool committed, int expected)
     {
         using var fixture = new Fixture();
-        fixture.Storage.As<IPdfObjectStorage>()
-            .Setup(storage => storage.CreatePdfObjectIfAbsent("bucket", It.IsAny<string>(), It.IsAny<Stream>()))
-            .Returns<string, string, Stream>(async (bucket, path, stream) =>
+        fixture.BeforeUpload = () =>
+        {
+            if (committed)
             {
-                if (committed)
-                    await fixture.Storage.Object.CreateObjectFromStream(bucket, path, stream);
-                throw new PdfUploadRejectedException(HttpStatusCode.Forbidden, "AccessDenied");
-            });
+                fixture.StoredContent = fixture.Request.Content!.ToArray();
+                fixture.UploadedPath = $"notes/exports/{fixture.Request.NoteId}/{fixture.Request.ExportId}.pdf";
+            }
+            throw new HttpRequestException("AccessDenied", null, HttpStatusCode.Forbidden);
+        };
         Assert.Equal(expected, Status(await fixture.Controller.Store(fixture.Request)));
     }
 
@@ -572,13 +541,7 @@ public sealed class PdfCoreStorageTests
                         throw new IOException("ambiguous response");
                     return new ObjectInfo { Name = path, MimeType = "application/pdf", LastModified = DateTime.UtcNow };
                 });
-            Storage.As<IPdfObjectStorage>().Setup(storage => storage.CreatePdfObjectIfAbsent("bucket", It.IsAny<string>(), It.IsAny<Stream>()))
-                .Returns<string, string, Stream>(async (bucket, path, stream) =>
-                {
-                    if (StoredContent == null)
-                        await Storage.Object.CreateObjectFromStream(bucket, path, stream);
-                });
-            Storage.As<IPdfObjectStorage>().Setup(storage => storage.FindPdfObject("bucket", It.IsAny<string>()))
+            Storage.Setup(storage => storage.ObjectInformationStrict("bucket", It.IsAny<string>()))
                 .Returns<string, string>((bucket, path) => StrictHeadUnavailable
                     ? Task.FromException<ObjectInfo?>(new IOException("unavailable"))
                     : Storage.Object.ObjectInformation(bucket, path));
@@ -627,11 +590,6 @@ public sealed class PdfCoreStorageTests
     {
         public ValueTask<OpenIddictValidationTransaction> CreateTransactionAsync() =>
             new(new OpenIddictValidationTransaction { Logger = NullLogger.Instance, Options = new OpenIddictValidationOptions() });
-    }
-
-    private sealed class RequestHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => send(request);
     }
 
     private sealed class ValidationDispatcher(ClaimsPrincipal principal) : IOpenIddictValidationDispatcher
