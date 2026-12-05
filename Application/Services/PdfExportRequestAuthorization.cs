@@ -26,7 +26,7 @@ public sealed class PdfExportRequestAuthorization(ICorsPolicyProvider cors, ICon
         return new PdfExportCaller(token, PdfExportHash.Owner(issuer, subject));
     }
 
-    private async Task<bool> IsTrustedMutation(HttpContext context)
+    public async Task<bool> IsTrustedMutation(HttpContext context)
     {
         var request = context.Request;
         if (Startup.CountIdentityCookies(request) == 0)

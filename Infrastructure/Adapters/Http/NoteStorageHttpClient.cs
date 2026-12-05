@@ -1,5 +1,5 @@
 using System.Linq;
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Net;
 using System.Net.Http;
@@ -23,7 +23,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
     private readonly IConfiguration _configuration;
     private readonly ILogger<NoteStorageHttpClient> _logger;
     private readonly OpenIddictClientService _openIddictClientService;
-    
+
     public NoteStorageHttpClient(
         IConfiguration configuration,
         OpenIddictClientService openIddictClientService,
@@ -35,29 +35,32 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         this._openIddictClientService = openIddictClientService;
     }
 
-    public async Task<AddNoteResultDTO?> CreateNoteObject(
-        string token, 
-        string objectName, 
-        string bucketId, 
+    public Task<AddNoteResultDTO?> CreateNoteObject(
+        string token,
+        string objectName,
+        string bucketId,
         string humanName,
         string content
-        )
+        ) => CreateNoteObject(token, objectName, bucketId, humanName, content, CancellationToken.None);
+
+    public async Task<AddNoteResultDTO?> CreateNoteObject(
+        string token, string objectName, string bucketId, string humanName, string content, CancellationToken cancellationToken)
     {
-        using var http = await this.CreateAuthenticatedClient();
-        var httpRequest = new HttpRequestMessage
+        using var http = await this.CreateAuthenticatedClient(cancellationToken);
+        using var httpRequest = new HttpRequestMessage
         {
             RequestUri = CreateUserStorageUri(http.BaseAddress!, "NoteStorage", token, bucketId, objectName),
             Method = HttpMethod.Post,
-            Content = new StringContent( JsonSerializer.Serialize(new { name=humanName, content }), encoding: Encoding.UTF8, mediaType: "application/json" )
+            Content = new StringContent(JsonSerializer.Serialize(new { name = humanName, content }), encoding: Encoding.UTF8, mediaType: "application/json")
 
         };
-        var response = await http.SendAsync(httpRequest);
+        using var response = await http.SendAsync(httpRequest, cancellationToken);
         try
         {
             var successResponse = response.EnsureSuccessStatusCode();
-            var stringContent = await response.Content.ReadAsStreamAsync();
+            await using var stringContent = await response.Content.ReadAsStreamAsync(cancellationToken);
             var result = await JsonSerializer.DeserializeAsync<AddNoteResultDTO>(
-                stringContent
+                stringContent, cancellationToken: cancellationToken
             );
             return result;
         }
@@ -66,29 +69,32 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
             throw new AuthenticationException("It appears that core system could not authenticate us");
         }
     }
-    public async Task<UpdateNoteResultDTO?> UpdateNoteObject(
+    public Task<UpdateNoteResultDTO?> UpdateNoteObject(
         string token,
         string objectName,
         string bucketId,
         string humanName,
         string content
-        )
+        ) => UpdateNoteObject(token, objectName, bucketId, humanName, content, CancellationToken.None);
+
+    public async Task<UpdateNoteResultDTO?> UpdateNoteObject(
+        string token, string objectName, string bucketId, string humanName, string content, CancellationToken cancellationToken)
     {
-        using var http = await this.CreateAuthenticatedClient();
-        var httpRequest = new HttpRequestMessage
+        using var http = await this.CreateAuthenticatedClient(cancellationToken);
+        using var httpRequest = new HttpRequestMessage
         {
             RequestUri = CreateUserStorageUri(http.BaseAddress!, "NoteStorage", token, bucketId, objectName),
             Method = HttpMethod.Put,
             Content = new StringContent(JsonSerializer.Serialize(new { name = humanName, content }), encoding: Encoding.UTF8, mediaType: "application/json")
 
         };
-        var response = await http.SendAsync(httpRequest);
+        using var response = await http.SendAsync(httpRequest, cancellationToken);
         try
         {
             var successResponse = response.EnsureSuccessStatusCode();
-            var stringContent = await response.Content.ReadAsStreamAsync();
+            await using var stringContent = await response.Content.ReadAsStreamAsync(cancellationToken);
             var result = await JsonSerializer.DeserializeAsync<UpdateNoteResultDTO>(
-                stringContent
+                stringContent, cancellationToken: cancellationToken
             );
             return result;
         }
@@ -101,12 +107,14 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
     public async Task<string?> GetNoteRawContentByIdAsUser(string token, string bucketId, string objectName)
     {
         using var http = await this.CreateAuthenticatedClient();
-        
-        var response = await http.SendAsync(new HttpRequestMessage
+
+        using var request = new HttpRequestMessage
         {
-            RequestUri = CreateUserStorageUri(http.BaseAddress!, "NoteStorage/Content", token, bucketId, objectName),
+            RequestUri = CreateReadStorageUri(http.BaseAddress!, "NoteStorage/Content", bucketId, objectName),
             Method = HttpMethod.Get
-        });
+        };
+        request.Headers.Add("X-Pika-User-Token", token);
+        using var response = await http.SendAsync(request);
         try
         {
             var legibleResponse = response.EnsureSuccessStatusCode();
@@ -194,7 +202,11 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
             using var http = await CreateAuthenticatedClient();
             using var body = new StringContent(JsonSerializer.Serialize(new
             {
-                bucketId, categoryId, objectPath, userToken = token, initializeDownload
+                bucketId,
+                categoryId,
+                objectPath,
+                userToken = token,
+                initializeDownload
             }), Encoding.UTF8, "application/json");
             using var response = await http.PostAsync(
                 $"{http.BaseAddress!.AbsoluteUri.TrimEnd('/')}/AttachmentStorage/ResolveReference", body);
@@ -271,11 +283,13 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
     {
         using var http = await this.CreateAuthenticatedClient();
 
-        var response = await http.SendAsync(new HttpRequestMessage
+        using var request = new HttpRequestMessage
         {
-            RequestUri = CreateUserStorageUri(http.BaseAddress!, "NoteStorage/Buckets", token),
+            RequestUri = CreateReadStorageUri(http.BaseAddress!, "NoteStorage/Buckets"),
             Method = HttpMethod.Get
-        });
+        };
+        request.Headers.Add("X-Pika-User-Token", token);
+        using var response = await http.SendAsync(request);
         try
         {
             var legibleResponse = response.EnsureSuccessStatusCode();
@@ -294,8 +308,13 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         using var http = await CreateAuthenticatedClient();
         using var body = new StringContent(JsonSerializer.Serialize(new
         {
-            upload.BucketId, upload.NoteId, upload.ExportId, upload.FileName,
-            upload.ContentSha256, upload.Content, userToken = token
+            upload.BucketId,
+            upload.NoteId,
+            upload.ExportId,
+            upload.FileName,
+            upload.ContentSha256,
+            upload.Content,
+            userToken = token
         }, new JsonSerializerOptions(JsonSerializerDefaults.Web)), Encoding.UTF8, "application/json");
         using var response = await http.PostAsync(
             $"{http.BaseAddress!.AbsoluteUri.TrimEnd('/')}/NotePdfStorage/Store", body, cancellationToken);
@@ -379,13 +398,22 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         return new Uri(QueryHelpers.AddQueryString($"{baseAddress.AbsoluteUri.TrimEnd('/')}/{path}", parameters));
     }
 
-    private async Task<HttpClient> CreateAuthenticatedClient()
+    internal static Uri CreateReadStorageUri(Uri baseAddress, string path, string? bucketId = null, string? objectName = null)
+    {
+        var parameters = new Dictionary<string, string?>();
+        if (bucketId != null) parameters["bucketId"] = bucketId;
+        if (objectName != null) parameters["objectName"] = objectName;
+        return new Uri(QueryHelpers.AddQueryString($"{baseAddress.AbsoluteUri.TrimEnd('/')}/{path}", parameters));
+    }
+
+    private async Task<HttpClient> CreateAuthenticatedClient(CancellationToken cancellationToken = default)
     {
         // TODO: Use cache to store a token.
         var serviceToken = await this._openIddictClientService.AuthenticateWithClientCredentialsAsync(
             new OpenIddictClientModels.ClientCredentialsAuthenticationRequest
             {
-                RegistrationId = "base"
+                RegistrationId = "base",
+                CancellationToken = cancellationToken
             }
         );
         var baseAddress = new Uri(_configuration.GetConnectionString("PikaCoreAPI"));
@@ -394,7 +422,7 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         {
             CookieContainer = cookieContainer,
             AllowAutoRedirect = false
-        }; 
+        };
         var http = new HttpClient(handler);
         http.BaseAddress = baseAddress;
         return http;

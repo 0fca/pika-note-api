@@ -1,77 +1,49 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http;
-using System.Net.Mime;
 using System.Security.Claims;
-using System.Text;
-using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using OpenIddict.Client;
+using PikaNoteAPI.Domain.Contract;
+using PikaNoteAPI.Infrastructure.Services.NoteAsk;
 
 namespace PikaNoteAPI.Infrastructure.Services.Security;
 
 public class SecurityService : ISecurityService
 {
-    private readonly HttpClient _http;
     private readonly IConfiguration _configuration;
-    private readonly CookieContainer _cookieContainer;
     private readonly ILogger<SecurityService> _logger;
-    private readonly OpenIddictClientService _openIddictClientService;
-    
+    private readonly ICoreNoteReader? _reader;
+
     public SecurityService(
         IConfiguration configuration,
         ILogger<SecurityService> logger,
-        OpenIddictClientService openIddictClientService
+        OpenIddictClientService openIddictClientService,
+        ICoreNoteReader? reader = null
         )
     {
         this._configuration = configuration;
         this._logger = logger;
-        this._openIddictClientService = openIddictClientService;
-        this._cookieContainer = new CookieContainer();
-        var handler = new HttpClientHandler() { CookieContainer = this._cookieContainer };
-        this._http = new HttpClient(handler)
-        {
-            BaseAddress = new Uri(_configuration.GetConnectionString("PikaCoreAPI")) 
-        };
+        _reader = reader;
     }
 
-    public async Task ConfigureAccessToken(string token, IEnumerable<Claim> claims)
-    {
-        
-        this._cookieContainer.Add(this._http.BaseAddress, new Cookie(".AspNet.Identity", token));
-    }
-    
-    public async Task<Dictionary<Guid, bool>?> HasNotesAccess(string token, Dictionary<Guid, Guid> bids)
-    {
-        var content = JsonSerializer.Serialize(new
-        { 
-            token,
-            bids
-        });
-        var serviceToken = await _openIddictClientService.AuthenticateWithClientCredentialsAsync(
-            new OpenIddictClientModels.ClientCredentialsAuthenticationRequest { RegistrationId = "base" });
-        var cookies = new CookieContainer();
-        cookies.Add(_http.BaseAddress!, new Cookie(".AspNet.Identity", serviceToken.AccessToken, "/"));
-        using var http = new HttpClient(new HttpClientHandler { CookieContainer = cookies, AllowAutoRedirect = false });
-        using var response = await http.SendAsync(new HttpRequestMessage
-        {
-            RequestUri = new Uri(_http.BaseAddress?.AbsoluteUri+"/NoteStorage/Security/ABAN"),
-            Method = HttpMethod.Get,
-            Content = new StringContent(content, Encoding.UTF8, MediaTypeNames.Application.Json)
-        });
-        if (!response.IsSuccessStatusCode)
-        {
-            return null;
-        }
+    public Task ConfigureAccessToken(string token, IEnumerable<Claim> claims) => Task.CompletedTask;
 
-        var result = JsonSerializer.Deserialize<Dictionary<Guid, bool>>(await response.Content.ReadAsStringAsync());
-        return result;
+    public Task<Dictionary<Guid, bool>?> HasNotesAccess(string token, Dictionary<Guid, Guid> bids) =>
+        HasNotesAccess(token, bids, CancellationToken.None);
+
+    public async Task<Dictionary<Guid, bool>?> HasNotesAccess(string token, Dictionary<Guid, Guid> bids,
+        CancellationToken cancellationToken)
+    {
+        if (_reader == null)
+            throw new NoteAskException(503, "NOTE_ASK_AUTHORIZATION_UNAVAILABLE", "Note authorization is unavailable.");
+        return await _reader.Access(token, bids, false, cancellationToken);
     }
-    
+
     public async Task<TokenValidationResult> RefreshTokenAsync(string? identityCookie, string? refreshCookie)
     {
         if (string.IsNullOrEmpty(refreshCookie))

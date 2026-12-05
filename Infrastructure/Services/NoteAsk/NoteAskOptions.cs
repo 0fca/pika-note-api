@@ -1,0 +1,35 @@
+using System;
+
+namespace PikaNoteAPI.Infrastructure.Services.NoteAsk;
+
+public sealed class NoteAskOptions
+{
+    public bool Enabled { get; set; }
+    public bool IndexEnabled { get; set; }
+    public int MaximumContentBytes { get; set; } = 1024 * 1024;
+    public int RefreshBatchSize { get; set; } = 16;
+    public int MaximumScanPages { get; set; } = 128;
+    public int AskCapacity { get; set; } = 8;
+    public int ReadCapacity { get; set; } = 4;
+    public int InferenceCapacity { get; set; } = 2;
+    public int TotalSeconds { get; set; } = 15;
+    public int RetrievalSeconds { get; set; } = 3;
+    public int InferenceSeconds { get; set; } = 10;
+    public string? PostgresConnectionString { get; set; }
+    public string? ChatBaseUrl { get; set; }
+    public string? ChatClientId { get; set; }
+    public string? ChatClientSecret { get; set; }
+    public string? ChatIssuer { get; set; }
+
+    public void Validate()
+    {
+        if (!Enabled && !IndexEnabled) return;
+        if (MaximumContentBytes is < 1024 or > 1024 * 1024
+            || RefreshBatchSize is < 1 or > 32
+            || MaximumScanPages is < 1 or > 1000 || AskCapacity is < 1 or > 32
+            || ReadCapacity is < 1 or > 4 || InferenceCapacity is < 1 or > 2
+            || TotalSeconds is < 1 or > 15 || RetrievalSeconds is < 1 or > 3
+            || InferenceSeconds is < 1 or > 10 || string.IsNullOrWhiteSpace(PostgresConnectionString))
+            throw new InvalidOperationException("Invalid NoteAsk bounds or PostgreSQL configuration.");
+    }
+}

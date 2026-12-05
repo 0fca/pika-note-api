@@ -36,8 +36,11 @@ public class AttachmentPersistenceTests
         var wrapped = fixture.Protection.CreateProtector("PikaNote.Attachments.ObjectPath.v1").Protect("core-reference");
         fixture.Note.AddAttachment(new NoteAttachment
         {
-            Id = "legacy", BucketId = fixture.Note.BucketId, CategoryId = "old",
-            ObjectPath = wrapped, DisplayName = "old"
+            Id = "legacy",
+            BucketId = fixture.Note.BucketId,
+            CategoryId = "old",
+            ObjectPath = wrapped,
+            DisplayName = "old"
         });
         var result = await fixture.Service.AddAttachment("user", fixture.Note.Id, Input("new", "new-reference"), true);
         Assert.Equal("legacy", result!.Id);
@@ -54,8 +57,11 @@ public class AttachmentPersistenceTests
         var wrapped = oldProvider.CreateProtector("PikaNote.Attachments.ObjectPath.v1").Protect("core-reference");
         fixture.Note.AddAttachment(new NoteAttachment
         {
-            Id = "legacy", BucketId = fixture.Note.BucketId, CategoryId = "old",
-            ObjectPath = wrapped, DisplayName = "old"
+            Id = "legacy",
+            BucketId = fixture.Note.BucketId,
+            CategoryId = "old",
+            ObjectPath = wrapped,
+            DisplayName = "old"
         });
         fixture.Files.InvalidReference = wrapped;
         var error = await Assert.ThrowsAsync<AttachmentRequestException>(
@@ -71,8 +77,12 @@ public class AttachmentPersistenceTests
         var fixture = new Fixture();
         fixture.Note.AddAttachment(new NoteAttachment
         {
-            Id = "old", BucketId = fixture.Note.BucketId, CategoryId = "category",
-            ObjectPath = "old-reference", ObjectId = "old-id", IdentityVersion = "1"
+            Id = "old",
+            BucketId = fixture.Note.BucketId,
+            CategoryId = "category",
+            ObjectPath = "old-reference",
+            ObjectId = "old-id",
+            IdentityVersion = "1"
         });
         var result = await fixture.Service.AddAttachment("user", fixture.Note.Id, Input("other", "new-reference"), true);
         Assert.Equal("old", result!.Id);
@@ -86,7 +96,9 @@ public class AttachmentPersistenceTests
         var fixture = new Fixture();
         fixture.Note.AddAttachment(new NoteAttachment
         {
-            Id = "missing", BucketId = fixture.Note.BucketId, CategoryId = "old",
+            Id = "missing",
+            BucketId = fixture.Note.BucketId,
+            CategoryId = "old",
             ObjectPath = "missing-reference"
         });
         fixture.Files.MissingReference = "missing-reference";
@@ -103,8 +115,12 @@ public class AttachmentPersistenceTests
         var fixture = new Fixture();
         fixture.Repository.OnConflict = () => fixture.Note.AddAttachment(new NoteAttachment
         {
-            Id = "concurrent", BucketId = fixture.Note.BucketId, CategoryId = "other",
-            ObjectPath = "concurrent-reference", ObjectId = "same-object", IdentityVersion = "2"
+            Id = "concurrent",
+            BucketId = fixture.Note.BucketId,
+            CategoryId = "other",
+            ObjectPath = "concurrent-reference",
+            ObjectId = "same-object",
+            IdentityVersion = "2"
         });
         var result = await fixture.Service.AddAttachment("user", fixture.Note.Id, Input("category", "reference"), true);
         Assert.Equal("concurrent", result!.Id);
@@ -118,7 +134,9 @@ public class AttachmentPersistenceTests
         var fixture = new Fixture();
         fixture.Note.AddAttachment(new NoteAttachment
         {
-            Id = "old", BucketId = Guid.NewGuid().ToString(), CategoryId = "category",
+            Id = "old",
+            BucketId = Guid.NewGuid().ToString(),
+            CategoryId = "category",
             ObjectPath = "old-reference"
         });
         var error = await Assert.ThrowsAsync<AttachmentRequestException>(
@@ -249,14 +267,17 @@ public class AttachmentPersistenceTests
                 throw new AttachmentRequestException(404, "object_not_found", "missing");
             return Task.FromResult(new ResolvedAttachmentDTO
             {
-                ObjectId = "same-object", IdentityVersion = "2", Status = "pending",
-                StatusUrl = "https://api.test/status", DownloadUrl = "https://api.test/file"
+                ObjectId = "same-object",
+                IdentityVersion = "2",
+                Status = "pending",
+                StatusUrl = "https://api.test/status",
+                DownloadUrl = "https://api.test/file"
             });
         }
         public void ConfigureNoteStorageHttpClient(NoteStorageHttpClient client) => throw new NotSupportedException();
     }
 
-    private sealed class FakeRepository(NoteDocument note) : INoteRepository
+    private sealed class FakeRepository(NoteDocument note) : INoteRepository, PikaNoteAPI.Domain.Contract.INoteAskMetadata
     {
         public int Attempts { get; private set; }
         public int Writes { get; private set; }
@@ -289,5 +310,18 @@ public class AttachmentPersistenceTests
         }
         public IEnumerable<NoteDocument> GetRange(string bucketId, int offset = 0, int pageSize = 10, int order = 0) => throw new NotSupportedException();
         public Task<IEnumerable<NoteDocument>> SearchByNameAsync(string bucketId, string query, int maxResults = 20, int offset = 0) => throw new NotSupportedException();
+        public Task<PikaNoteAPI.Domain.Contract.NoteAskSnapshot?> Read(string id, CancellationToken cancellationToken) =>
+            Task.FromResult<PikaNoteAPI.Domain.Contract.NoteAskSnapshot?>(id == note.Id ? new(note, "etag") : null);
+        public Task<PikaNoteAPI.Domain.Contract.NoteAskPage> Page(Guid bucketId, string? cursor, int size, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<PikaNoteAPI.Domain.Contract.NoteAskSnapshot?> Begin(PikaNoteAPI.Domain.Contract.NoteAskSnapshot snapshot,
+            string operation, bool deleting, CancellationToken cancellationToken)
+        {
+            note.BeginCreation(operation);
+            return Task.FromResult<PikaNoteAPI.Domain.Contract.NoteAskSnapshot?>(new(note, "pending-etag"));
+        }
+        public Task<bool> Complete(string id, string bucketId, string operation, string locator, string title, string type,
+            CancellationToken cancellationToken) => Task.FromResult(note.CompleteContentMutation(operation, locator, title, type));
+        public Task<bool> AdoptLegacy(PikaNoteAPI.Domain.Contract.NoteAskSnapshot snapshot, string revision, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task<bool> Delete(PikaNoteAPI.Domain.Contract.NoteAskSnapshot snapshot, string operation, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
 }

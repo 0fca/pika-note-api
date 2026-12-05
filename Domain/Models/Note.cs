@@ -33,6 +33,41 @@ public class Note
     [JsonPropertyName("attachments")]
     public List<NoteAttachment>? Attachments { get; private set; }
 
+    [JsonProperty("contentRevision", NullValueHandling = NullValueHandling.Ignore)]
+    [JsonPropertyName("contentRevision")]
+    public string? ContentRevision { get; private set; }
+
+    [JsonProperty("contentMutationId", NullValueHandling = NullValueHandling.Ignore)]
+    [JsonPropertyName("contentMutationId")]
+    public string? ContentMutationId { get; private set; }
+
+    [JsonProperty("contentMutationState", NullValueHandling = NullValueHandling.Ignore)]
+    [JsonPropertyName("contentMutationState")]
+    public string? ContentMutationState { get; private set; }
+
+    [JsonProperty("_etag", NullValueHandling = NullValueHandling.Ignore)]
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ETag { get; private set; }
+
+    public void BeginCreation(string operation)
+    {
+        ContentRevision = operation;
+        ContentMutationId = operation;
+        ContentMutationState = "pending";
+    }
+
+    public bool CompleteContentMutation(string operation, string locator, string title, string type)
+    {
+        if (ContentMutationState != "pending" || ContentMutationId != operation || ContentRevision != operation)
+            return false;
+        MachineName = locator;
+        HumanName = title;
+        Type = type;
+        Timestamp = DateTime.UtcNow;
+        ContentMutationState = "ready";
+        return true;
+    }
+
     public void AddAttachment(NoteAttachment attachment)
     {
         Attachments ??= new List<NoteAttachment>();

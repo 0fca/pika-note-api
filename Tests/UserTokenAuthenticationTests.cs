@@ -74,8 +74,12 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
         core.Setup(storage => storage.Store("administrator", It.IsAny<PdfCoreUpload>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new PdfCoreReceipt
             {
-                Stored = true, ObjectPath = "protected-reference", CategoryId = Guid.NewGuid().ToString(),
-                DisplayName = "Saved title.pdf", ContentType = "application/pdf", Size = 100
+                Stored = true,
+                ObjectPath = "protected-reference",
+                CategoryId = Guid.NewGuid().ToString(),
+                DisplayName = "Saved title.pdf",
+                ContentType = "application/pdf",
+                Size = 100
             });
         var attachments = new Mock<IPdfNoteAttachmentWriter>();
         attachments.Setup(writer => writer.Attach("administrator", saved.Note.Id, It.IsAny<PdfCoreReceipt>()))
@@ -621,11 +625,14 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
                 var parameters = rsa.ExportParameters(false);
                 static string Encode(byte[] bytes) => Convert.ToBase64String(bytes)
                     .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-                return Results.Json(new { keys = new[] { new
+                return Results.Json(new
+                {
+                    keys = new[] { new
                 {
                     kty = "RSA", use = "sig", alg = "RS256", kid = "test-key",
                     n = Encode(parameters.Modulus!), e = Encode(parameters.Exponent!)
-                } } });
+                } }
+                });
             });
             _identity.MapPost("/introspect", (Func<HttpContext, Task<IResult>>)Introspect);
             _identity.MapPost("/token", async (HttpContext context) =>
@@ -646,11 +653,11 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
         public async Task<WebApplication> CreateApiAsync(
             string? overrideKey = null, string? overrideValue = null, bool enableOpenIddictTrace = false,
             Dictionary<string, string?>? additionalSettings = null,
-            Action<IServiceCollection>? configureServices = null)
+            Action<IServiceCollection>? configureServices = null, bool development = false)
         {
             var apiBuilder = WebApplication.CreateBuilder(new WebApplicationOptions
             {
-                EnvironmentName = Environments.Production
+                EnvironmentName = development ? Environments.Development : Environments.Production
             });
             apiBuilder.Logging.ClearProviders();
             apiBuilder.Logging.AddProvider(new CaptureLogs(Logs, LogEntries));
@@ -684,8 +691,10 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
                     handler.ServerCertificateCustomValidationCallback = (_, certificate, _, _) =>
                         certificate is not null && certificate.RawData.AsSpan().SequenceEqual(_certificate.RawData)));
             var api = apiBuilder.Build();
+            if (development) api.UseDeveloperExceptionPage();
             api.UseRouting();
             api.UseCors("Base");
+            api.UseMiddleware<NoteAskErrors>();
             api.UseOiddictAuthenticationCookieSupport();
             api.UseAuthentication();
             api.UseMiddleware<ValidatedUserAuthenticationMiddleware>();
@@ -772,12 +781,15 @@ public sealed class UserTokenAuthenticationTests(UserTokenAuthenticationTests.Fi
                     _ => "other"
                 };
             if (token is "administrator" or "other-administrator" or "moderator" or "lowercase-role")
-                response["realm_access"] = new { roles = new[] { token switch
+                response["realm_access"] = new
+                {
+                    roles = new[] { token switch
                 {
                     "administrator" or "other-administrator" => "Administrator",
                     "moderator" => "Moderator",
                     _ => "administrator"
-                } } };
+                } }
+                };
             if (token == "realm-roles") response["realm_roles"] = new[] { "Administrator" };
             if (token == "trace-sensitive-access-token")
                 response["realm_access"] = new { roles = new[] { "trace-sensitive-role" } };

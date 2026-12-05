@@ -12,6 +12,27 @@ namespace PikaNoteAPI.Tests;
 
 public class NoteRepositoryTests
 {
+    [Fact]
+    public async Task LiteralApostropheSearchUsesUnescapedParameterAndMandatoryBucketPredicate()
+    {
+        var container = new Mock<Container>();
+        var iterator = new Mock<FeedIterator<NoteDocument>>();
+        iterator.SetupGet(value => value.HasMoreResults).Returns(false);
+        QueryDefinition? captured = null;
+        container.Setup(value => value.GetItemQueryIterator<NoteDocument>(It.IsAny<QueryDefinition>(),
+                It.IsAny<string>(), It.IsAny<QueryRequestOptions>()))
+            .Callback<QueryDefinition, string, QueryRequestOptions>((definition, _, _) => captured = definition)
+            .Returns(iterator.Object);
+        var client = new Mock<CosmosClient>();
+        client.Setup(value => value.GetContainer("database", "notes")).Returns(container.Object);
+        var bucket = Guid.NewGuid().ToString();
+        await new NoteRepository(client.Object, "database", "notes").SearchByNameAsync(bucket, "O'Brien", 20, 0, default);
+        Assert.Contains("LOWER(c.bucketId) = @bucketId", captured!.QueryText);
+        Assert.Equal("O'Brien", captured.GetQueryParameters().Single(value => value.Name == "@query").Value);
+        Assert.Equal(bucket, captured.GetQueryParameters().Single(value => value.Name == "@bucketId").Value);
+        Assert.DoesNotContain("O'Brien", captured.QueryText);
+    }
+
     [Theory]
     [InlineData("note")]
     [InlineData("sheet")]

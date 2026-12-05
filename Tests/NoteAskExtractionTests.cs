@@ -1,0 +1,249 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
+using PikaNoteAPI.Domain.Contract;
+using PikaNoteAPI.Infrastructure.Services.NoteAsk;
+using Xunit;
+
+namespace PikaNoteAPI.Tests;
+
+public sealed class NoteAskExtractionTests
+{
+    private readonly NoteAskExtractor extractor = new();
+
+    [Theory]
+    [InlineData("<p>Visible</p><head><meta data-pika-mask='1'></head>", "note")]
+    [InlineData("<p>Visible</p><template><input TYPE='PASSWORD' value='secret'></template>", "note")]
+    [InlineData("<p>Visible</p><div data-pika-runtime><span data-pika-mask>secret</span></div>", "note")]
+    [InlineData("<p>Visible</p><input type=password value=secret hidden>", "note")]
+    [InlineData("{\"content\":\"<p>Visible</p>\",\"unused\":{\"data-pika-mask\":false}}", "note")]
+    [InlineData("{\"rows\":[{\"a\":\"Visible\"}],\"presentation\":{\"maskedCells\":{\"a\":[0]}}}", "sheet")]
+    [InlineData("{\"rows\":[{\"a\":\"Visible\"}],\"unused\":{\"rows\":[{\"type\":\"password\",\"value\":\"secret\"}]}}", "sheet")]
+    [InlineData("Header,Other\nVisible,<input type=password value=secret>", "sheet")]
+    [InlineData("Header,Other\nVisible,\"<input type=\"\"password\"\" value=\"\"secret\"\">\"", "sheet")]
+    public void AnyMaskExcludesWholeDocumentIncludingDroppedNodesAndUnusedMetadata(string content, string type)
+    {
+        var result = extractor.Extract(content, type);
+        Assert.False(result.Complete);
+        Assert.Equal("masked", result.Reason);
+        Assert.Empty(result.Chunks);
+    }
+
+    [Fact]
+    public void AllNestedSheetEnvelopesAreCheckedBeforeSelectingRowsOrCsv()
+    {
+        var inner = JsonSerializer.Serialize(new
+        {
+            csv = "Name,Value\nWireGuard,IPv6",
+            presentation = new { maskedCells = new Dictionary<string, int[]> { ["column_2"] = [0] } }
+        });
+        var content = JsonSerializer.Serialize(new { content = JsonSerializer.Serialize(inner) });
+        var result = extractor.Extract(content, "sheet");
+        Assert.False(result.Complete);
+        Assert.Equal("masked", result.Reason);
+        Assert.Empty(result.Chunks);
+    }
+
+    [Fact]
+    public void HtmlPreservesCodeListsTableAndOriginalUnicodeWithoutResourcesOrHiddenValues()
+    {
+        var content = JsonSerializer.Serialize(new { content = """
+            <h1>Zażółć é 😀</h1><p>Wire<strong>Guard</strong> &amp; IPv6</p>
+            <pre><code>if (ready) {
+              return ".NET C++";
+            }</code></pre><ul><li>First</li><li>Second</li></ul>
+            <table><tr><th>Name</th><th>Value</th></tr><tr><td>IPv6</td><td>::1</td></tr></table>
+            <input hidden value="PRIVATE"><input type=text value="ALSO_PRIVATE">
+            <script>fetch("https://invalid.test/SECRET")</script><style>CSS_SECRET</style>
+            <img src="file:///RESOURCE_SECRET"><div data-pika-runtime>RUNTIME_SECRET</div>
+            <div hidden>HIDDEN_SECRET</div>
+            """ });
+        var result = extractor.Extract(content, "note");
+        Assert.True(result.Complete);
+        var text = Assert.Single(result.Chunks);
+        Assert.Contains("Zażółć é 😀", text);
+        Assert.Contains("WireGuard & IPv6", text);
+        Assert.Contains("if (ready) {\n  return \".NET C++\";\n}", text);
+        Assert.Contains("• First\n• Second", text);
+        Assert.Contains("Name\tValue", text);
+        Assert.Contains("IPv6\t::1", text);
+        Assert.DoesNotContain("PRIVATE", text);
+        Assert.DoesNotContain("SECRET", text);
+    }
+
+    [Theory]
+    [InlineData("{\"columns\":[{\"field\":\"name\",\"label\":\"Name\"},{\"field\":\"value\",\"label\":\"Value\"}],\"rows\":[{\"name\":\"WireGuard\",\"value\":\"=SUM(1,2)\"}]}", "Name\tValue\nWireGuard\t=SUM(1,2)")]
+    [InlineData("[[\"Name\",\"Value\"],[\"WireGuard\",\"IPv6\"]]", "Name\tValue\nWireGuard\tIPv6")]
+    [InlineData("[{\"Name\":\"WireGuard\",\"Value\":\"IPv6\"}]", "Name\tValue\nWireGuard\tIPv6")]
+    [InlineData("{\"csv\":\"Name;Value\\nWireGuard;\\\"IPv6; literal\\\"\"}", "Name\tValue\nWireGuard\tIPv6; literal")]
+    [InlineData("{\"content\":\"Name,Value\\nWireGuard,IPv6\",\"presentation\":{\"maskedCells\":{}}}", "Name\tValue\nWireGuard\tIPv6")]
+    public void EditorSheetFormatsAreExtractedAsLiteralRows(string content, string expected)
+    {
+        var result = extractor.Extract(content, "sheet");
+        Assert.True(result.Complete);
+        Assert.Equal(expected, Assert.Single(result.Chunks));
+    }
+
+    [Fact]
+    public void NestedJsonStringsAreSupportedWithoutNormalizingEvidence()
+    {
+        var payload = "[[\"Name\"],[\"Zażółć é\"]]";
+        var content = JsonSerializer.Serialize(new { content = JsonSerializer.Serialize(payload) });
+        var result = extractor.Extract(content, "sheet");
+        Assert.True(result.Complete);
+        Assert.Equal("Name\nZażółć é", Assert.Single(result.Chunks));
+    }
+
+    [Fact]
+    public void ChunkBoundariesPreserveGraphemesOverlapAndAllOriginalCode()
+    {
+        var text = string.Concat(Enumerable.Range(0, 120).Select(i => $"{i}: Zażółć é 😀 WireGuard IPv6 .NET C++\n"));
+        var result = extractor.Extract("<pre>" + text + "</pre>", "note");
+        Assert.True(result.Complete);
+        Assert.True(result.Chunks.Count > 2);
+        var original = text.Trim();
+        var boundaries = StringInfo.ParseCombiningCharacters(original).ToHashSet();
+        boundaries.Add(original.Length);
+        var offset = 0;
+        for (var i = 0; i < result.Chunks.Count; i++)
+        {
+            var chunk = result.Chunks[i];
+            Assert.InRange(chunk.Length, 1, 1000);
+            Assert.Contains(offset, boundaries);
+            Assert.Contains(offset + chunk.Length, boundaries);
+            Assert.Equal(chunk, original.Substring(offset, chunk.Length));
+            if (i == result.Chunks.Count - 1) Assert.Equal(original.Length, offset + chunk.Length);
+            else
+            {
+                var end = offset + chunk.Length;
+                var next = original.IndexOf(result.Chunks[i + 1], end - 220, StringComparison.Ordinal);
+                Assert.InRange(end - next, 175, 220);
+                Assert.True(char.IsWhiteSpace(original[next - 1]));
+                offset = next;
+            }
+        }
+    }
+
+    [Fact]
+    public void LongGraphemeDoesNotLoopOrSplitAndPathologicalGraphemeIsExcluded()
+    {
+        var grapheme = "e" + new string('\u0301', 1099);
+        var result = extractor.Extract("<pre>" + grapheme + " remainder</pre>", "note");
+        Assert.True(result.Complete);
+        Assert.Equal(grapheme, result.Chunks[0]);
+        var pathological = extractor.Extract("<pre>e" + new string('\u0301', 1201) + "</pre>", "note");
+        Assert.False(pathological.Complete);
+        Assert.Empty(pathological.Chunks);
+    }
+
+    [Fact]
+    public void ByteLimitUsesUtf8AndIsNeverRaisedAboveOneMiB()
+    {
+        var bounded = new NoteAskExtractor(20);
+        Assert.True(bounded.Extract(new string('ą', 10), "note").Complete);
+        var result = bounded.Extract(new string('ą', 11), "note");
+        Assert.False(result.Complete);
+        Assert.Equal("content_limit", result.Reason);
+        Assert.Empty(result.Chunks);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new NoteAskExtractor(1024 * 1024 + 1));
+        Assert.False(extractor.Extract(new string('a', 1024 * 1024 + 1), "note").Complete);
+    }
+
+    [Fact]
+    public void DependencyInjectionUsesConfiguredByteBudget()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IOptions<NoteAskOptions>>(Options.Create(new NoteAskOptions { MaximumContentBytes = 20 }));
+        services.AddSingleton<INoteAskExtractor, NoteAskExtractor>();
+        using var provider = services.BuildServiceProvider();
+        var result = provider.GetRequiredService<INoteAskExtractor>().Extract(new string('ą', 11), "note");
+        Assert.False(result.Complete);
+        Assert.Equal("content_limit", result.Reason);
+    }
+
+    [Theory]
+    [InlineData("file")]
+    [InlineData("attachment")]
+    [InlineData("pdf")]
+    [InlineData("unknown")]
+    public void UnsupportedTypesNeverReturnEvidence(string type)
+    {
+        var result = extractor.Extract("<p>WireGuard</p>", type);
+        Assert.False(result.Complete);
+        Assert.Equal("unsupported", result.Reason);
+        Assert.Empty(result.Chunks);
+    }
+
+    [Fact]
+    public void MalformedAndOverLimitStructuresFailClosed()
+    {
+        string[] invalidHtml =
+        [
+            "{\"content\":",
+            string.Concat(Enumerable.Repeat("<div>", 65)) + "text",
+            string.Concat(Enumerable.Repeat("<br>", 100_001)),
+            "<p>\ud800</p>"
+        ];
+        foreach (var content in invalidHtml)
+        {
+            var result = extractor.Extract(content, "note");
+            Assert.False(result.Complete);
+            Assert.Empty(result.Chunks);
+        }
+        string[] invalidSheets =
+        [
+            "Name,Value\n\"Unclosed",
+            "{\"unsupported\":true}",
+            JsonSerializer.Serialize(Enumerable.Range(0, 2002).Select(i => new[] { i.ToString() })),
+            JsonSerializer.Serialize(new[] { Enumerable.Repeat("", 201).ToArray() }),
+            JsonSerializer.Serialize(Enumerable.Range(0, 201).Select(_ => Enumerable.Repeat("x", 100).ToArray()))
+        ];
+        foreach (var content in invalidSheets)
+        {
+            var result = extractor.Extract(content, "sheet");
+            Assert.False(result.Complete);
+            Assert.Empty(result.Chunks);
+        }
+    }
+
+    [Fact]
+    public void LexicalTermsNormalizeOnlyKeysAndKeepTechnicalIdentifiers()
+    {
+        var terms = NoteAskTerms.Extract("Please find my notes about WireGuard IPv6 .NET C++ wg-tunnel 2001:db8::1 e\u0301 WireGuard");
+        Assert.Equal(new[] { "wireguard", "ipv6", ".net", "c++", "wg-tunnel", "2001:db8::1", "é" }, terms);
+        Assert.Equal(new[] { "wireguard", "ipv6" }, NoteAskTerms.Extract("Proszę pokaż informacje o konfiguracji WireGuard i IPv6")
+            .Where(term => term != "konfiguracji"));
+    }
+
+    [Theory]
+    [InlineData("Please find WireGuard IPv6 configuration", "WireGuard IPv6 configuration on the tunnel.", true)]
+    [InlineData("Where are .NET notes?", "This uses .NET 10.", true)]
+    [InlineData("Find C++", "C is unrelated to C++.", true)]
+    [InlineData("Find wg-tunnel", "wg-tunnel is the saved interface.", true)]
+    [InlineData("Find WireGuard IPv6", "WireGuard setup for IPv4.", false)]
+    [InlineData("Find WireGuard", "WireGuardish is another word.", false)]
+    [InlineData("Find server configuration", "Server configuration example.", false)]
+    [InlineData("Find holiday", "A holiday was mentioned.", false)]
+    [InlineData("Find WireGuard IPv6", "IPv6 configuration only; a wireguardish label.", false)]
+    [InlineData("Find WireGuard configuration", "WireGuard is the topic of this introduction.", false)]
+    [InlineData("Find 1", "There is 1 setting.", false)]
+    public void StrongMatchingRequiresSpecificWholeTokensRatherThanGenericOverlap(string question, string evidence, bool expected) =>
+        Assert.Equal(expected, NoteAskTerms.IsStrongMatch(question, evidence));
+
+    [Fact]
+    public void DistantUnrelatedTokensAreNotStrongMultiTermEvidence() =>
+        Assert.False(NoteAskTerms.IsStrongMatch("Find WireGuard IPv6", "WireGuard introduction. " + new string('x', 400) + " IPv6 appendix."));
+
+    [Fact]
+    public void TopicTitleMustNotBePassedAsBodyProof()
+    {
+        const string question = "Find WireGuard IPv6";
+        const string title = "WireGuard IPv6";
+        const string unrelatedBody = "Holiday packing checklist and restaurant reservations.";
+        Assert.False(NoteAskTerms.IsStrongMatch(question, unrelatedBody));
+        // Concatenated title/body is indistinguishable from a heading in real evidence.
+        Assert.True(NoteAskTerms.IsStrongMatch(question, title + "\n" + unrelatedBody));
+    }
+}

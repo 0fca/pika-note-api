@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Net.Http;
 using System.Threading.Tasks;
+using System.Threading;
 using Microsoft.Extensions.Configuration;
 using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
 
@@ -12,7 +13,7 @@ public class NoteFileRepository : INoteFileRepository
     private readonly HttpClient _http;
     private readonly IConfiguration _configuration;
     private NoteStorageHttpClient _noteStorageHttpClient;
-        
+
 
     public NoteFileRepository(
         IConfiguration configuration
@@ -38,8 +39,12 @@ public class NoteFileRepository : INoteFileRepository
 
     public async Task<UpdateNoteResultDTO?> UpdateNoteObject(string token, string objectName, string bucketId, string humanName, string content)
     {
-        return await this._noteStorageHttpClient.UpdateNoteObject(token, objectName, bucketId, humanName,content);
+        return await this._noteStorageHttpClient.UpdateNoteObject(token, objectName, bucketId, humanName, content);
     }
+    public Task<AddNoteResultDTO?> CreateNoteObject(string token, string objectName, string bucketId, string humanName,
+        string content, CancellationToken ct) => _noteStorageHttpClient.CreateNoteObject(token, objectName, bucketId, humanName, content, ct);
+    public Task<UpdateNoteResultDTO?> UpdateNoteObject(string token, string objectName, string bucketId, string humanName,
+        string content, CancellationToken ct) => _noteStorageHttpClient.UpdateNoteObject(token, objectName, bucketId, humanName, content, ct);
 
     public async Task<StorageObjectInfoDTO?> GetObjectInfo(string token, string bucketId, string categoryId, string objectName)
     {

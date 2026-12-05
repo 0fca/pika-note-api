@@ -34,6 +34,11 @@ using PikaNoteAPI.Application.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization.Policy;
 using static OpenIddict.Validation.OpenIddictValidationEvents;
+using PikaNoteAPI.Infrastructure.Services.NoteAsk;
+using PikaNoteAPI.Infrastructure.Adapters.Database.NoteAsk;
+using Microsoft.Extensions.Options;
+using Npgsql;
+using System.Net.Http;
 
 namespace PikaNoteAPI
 {
@@ -71,7 +76,7 @@ namespace PikaNoteAPI
                     return Task.CompletedTask;
                 };
             });
-            
+
             services.Configure<CookiePolicyOptions>(options =>
             {
                 options.CheckConsentNeeded = context => true;
@@ -98,6 +103,19 @@ namespace PikaNoteAPI
                     ClientSecret = serviceClient.ClientSecret,
                     Issuer = clientIssuer
                 });
+                var ask = Configuration.GetSection("NoteAsk").Get<NoteAskOptions>() ?? new();
+                if (ask.Enabled && !string.IsNullOrWhiteSpace(ask.ChatClientId)
+                    && !string.IsNullOrWhiteSpace(ask.ChatClientSecret)
+                    && Uri.TryCreate(ask.ChatIssuer, UriKind.Absolute, out var chatIssuer)
+                    && chatIssuer.Scheme == "https")
+                    o.AddRegistration(new OpenIddictClientRegistration
+                    {
+                        RegistrationId = "note-ask-inference",
+                        ClientId = ask.ChatClientId,
+                        ClientSecret = ask.ChatClientSecret,
+                        Issuer = chatIssuer,
+                        Scopes = { "note-ask:infer" }
+                    });
             });
             openIddict.AddValidation(options =>
             {
@@ -188,6 +206,29 @@ namespace PikaNoteAPI
             }));
             services.AddSwaggerGen(c =>
                 {
+                    c.SwaggerDoc("note-ask-v1", new OpenApiInfo
+                    {
+                        Title = "PikaNote NoteAsk",
+                        Version = "1.0.0",
+                        Description = "Read-only selected-bucket NoteAsk contract."
+                    });
+                    c.DocInclusionPredicate((document, description) => document != "note-ask-v1"
+                        || (description.ActionDescriptor as ControllerActionDescriptor)?.ControllerTypeInfo.AsType() == typeof(NoteAskController));
+                    c.OperationFilter<NoteAskOpenApi>();
+                    c.SchemaFilter<NoteAskOpenApi>();
+                    c.AddSecurityDefinition("UserBearer", new OpenApiSecurityScheme
+                    {
+                        Type = SecuritySchemeType.Http,
+                        Scheme = "bearer",
+                        Description = "Independently validated interactive access token; Moderator or Administrator required for Ask."
+                    });
+                    c.AddSecurityDefinition("UserCookie", new OpenApiSecurityScheme
+                    {
+                        Type = SecuritySchemeType.ApiKey,
+                        In = ParameterLocation.Cookie,
+                        Name = ".AspNet.Identity",
+                        Description = "Existing validated identity cookie. Ask POST also requires a trusted Origin or Referer."
+                    });
                     c.SwaggerDoc("v1", new OpenApiInfo
                     {
                         Title = "PikaNote API",
@@ -202,17 +243,41 @@ namespace PikaNoteAPI
                     });
                 }
             );
-            
+
             services.AddTransient<ISecurityService, SecurityService>();
+            services.Configure<NoteAskOptions>(Configuration.GetSection("NoteAsk"));
+            services.AddSingleton<NoteAskCapacity>();
+            services.AddSingleton<IServiceAccessTokenProvider, ServiceAccessTokenProvider>();
+            services.AddHttpClient<ICoreNoteReader, CoreNoteReadClient>(client => client.Timeout = System.Threading.Timeout.InfiniteTimeSpan)
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+                .RemoveAllLoggers();
+            services.AddHttpClient<IGroundedAnswerClient, GroundedAnswerClient>(client => client.Timeout = System.Threading.Timeout.InfiniteTimeSpan)
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+                .RemoveAllLoggers();
+            services.AddSingleton<INoteAskIndex>(provider =>
+            {
+                var ask = provider.GetRequiredService<IOptions<NoteAskOptions>>().Value;
+                ask.Validate();
+                return ask.IndexEnabled
+                    ? new PostgresNoteAskIndex(provider.GetRequiredService<NpgsqlDataSource>())
+                    : new DisabledNoteAskIndex();
+            });
+            services.AddSingleton<NpgsqlDataSource>(provider =>
+                NpgsqlDataSource.Create(provider.GetRequiredService<IOptions<NoteAskOptions>>().Value.PostgresConnectionString!));
+            services.AddSingleton<INoteAskExtractor, NoteAskExtractor>();
+            services.AddSingleton<INoteRepository>(_ => InitializeCosmosRepositoryAsync().GetAwaiter().GetResult());
+            services.AddSingleton<INoteAskMetadata>(provider => (INoteAskMetadata)provider.GetRequiredService<INoteRepository>());
+            services.AddTransient<NoteAskIndexCoordinator>();
+            services.AddTransient<NoteAskService>();
             services.AddHttpContextAccessor();
             services.AddSingleton<IChatToolService, ChatToolService>();
             services.AddTransient<BucketRepository>();
             services.AddSingleton<NoteStorageHttpClient>();
             services.AddDataProtection();
             services.AddSingleton<INotes>(serviceProvider =>
-                InitializeCosmosClientInstanceAsync(
-                    serviceProvider.GetRequiredService<IDataProtectionProvider>())
-                    .GetAwaiter().GetResult());
+                new Notes(serviceProvider.GetRequiredService<INoteRepository>(), new NoteFileRepository(Configuration),
+                    serviceProvider.GetRequiredService<IDataProtectionProvider>(), Configuration,
+                    serviceProvider.GetRequiredService<INoteAskIndex>()));
             services.AddSingleton<IBuckets, Buckets>();
             services.AddSingleton<INoteExportAccess>(provider => (INoteExportAccess)provider.GetRequiredService<INotes>());
             services.Configure<PdfExportOptions>(Configuration.GetSection("PdfExport"));
@@ -243,19 +308,21 @@ namespace PikaNoteAPI
         public void Configure(IApplicationBuilder app, IWebHostEnvironment env)
         {
             app.UseConfigureNotesStorageHttpClient();
+            if (env.IsDevelopment())
+                app.UseDeveloperExceptionPage();
             app.UseRouting();
             app.UseCors("Base");
+            app.UseMiddleware<NoteAskErrors>();
             app.UseOiddictAuthenticationCookieSupport();
             app.UseAuthentication();
             app.UseMiddleware<ValidatedUserAuthenticationMiddleware>();
 
-            if (env.IsDevelopment())
-            {
-                app.UseDeveloperExceptionPage();
-            }
-
             app.UseSwagger();
-            app.UseSwaggerUI(c => c.SwaggerEndpoint("/swagger/v1/swagger.json", "PikaNote API"));
+            app.UseSwaggerUI(c =>
+            {
+                c.SwaggerEndpoint("/swagger/v1/swagger.json", "PikaNote API");
+                c.SwaggerEndpoint("/swagger/note-ask-v1/swagger.json", "NoteAsk v1");
+            });
             //app.UseHttpsRedirection();
             app.UseAuthorization();
             app.UseWhen(context =>
@@ -272,18 +339,15 @@ namespace PikaNoteAPI
             });
         }
 
-        private async Task<Notes> InitializeCosmosClientInstanceAsync(
-            IDataProtectionProvider dataProtectionProvider)
+        private async Task<NoteRepository> InitializeCosmosRepositoryAsync()
         {
             var client = new CosmosClient(Configuration.GetConnectionString("Main"));
             var databaseName = this.Configuration["DatabaseName"];
             var containerName = this.Configuration["ContainerName"];
             var noteRepository = new NoteRepository(client, databaseName, containerName);
-            var noteFileRepository = new NoteFileRepository(this.Configuration);
-            var noteService = new Notes(noteRepository, noteFileRepository, dataProtectionProvider, Configuration);
             var database = await client.CreateDatabaseIfNotExistsAsync(databaseName);
             await database.Database.CreateContainerIfNotExistsAsync(containerName, "/id");
-            return noteService;
+            return noteRepository;
         }
     }
 }

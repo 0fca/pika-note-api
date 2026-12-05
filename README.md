@@ -1,8 +1,8 @@
 # pika-note-api
-Simple REST API written in ASp.NET Core 3.1 for [PikaNote SPA](https://github.com/Arkasian/pika-note). PikaNote API is a part of PikaCloud.
+REST API written in ASP.NET Core 10 for [PikaNote SPA](https://github.com/Arkasian/pika-note). PikaNote API is a part of PikaCloud.
 
 ## Deployment
-PikaNote API is deployed on Azure App Service container. Uses Azure Database for PostgreSQL service for persistence. 
+PikaNote API is deployed on Azure App Service container. Cosmos stores authoritative note metadata; Core stores note content. NoteAsk uses a separately configured PostgreSQL lexical index.
 There is CI&CD configured using Azure DevOps and GitHub. 
 
 ## Documentation
@@ -67,14 +67,42 @@ PikaCore's refresh gateway currently responds with 401 for both invalid refresh
 tokens and some identity-provider protocol failures, so Note API cannot
 distinguish those cases from that response alone. Note API does preserve
 cookies for gateway/network failures reported as unavailable. Search and
-delete bucket-level authorization and the Note API's user-dependent chat tool cache
-are separate existing authorization concerns; authentication alone does not
-resolve them.
+delete now require authoritative bucket authorization; the Note API's
+user-dependent chat tool cache remains a separate concern.
 
 Before deploying, verify introspection using real active, expired, revoked and
 wrong-audience tokens, the roles returned by Keycloak, and a temporary identity
 outage. Confirm note reads, search, attachments, bearer requests and refresh
 with the actual PikaCore and frontend configuration.
+
+## NoteAsk v1
+
+`POST /notes/ask` accepts `{bucketId,question}` using the existing validated
+cookie/bearer identity and `AdministratorOrModerator` policy. Cookie POSTs
+require an allowed Origin or Referer. Responses contain a grounded short answer,
+`found|not_found|uncertain`, at most four source titles, `retrievalComplete`
+and `traceId`; no protected IDs or links.
+
+Ask and indexing default **disabled**. Deploy Core's validated note-read contract
+first, explicitly apply [the PostgreSQL migration](docs/migrations/001-note-ask.sql),
+then provision storage/inference service identities before enabling.
+Rich-text notes and sheets are supported; an entire masked/password-containing,
+unsupported, oversized or encrypted document is excluded and prevents complete
+coverage. No attachments, PDFs, embeddings, refresh endpoint or credential-bearing
+index background jobs are used.
+
+Normal edits use an additive Cosmos revision/pending fence before Core writes.
+PostgreSQL failure does not block editing after that fence is durable. An
+unconfirmed write remains quarantined rather than serving old chunks; pending
+write recovery requires verified operational reconciliation, not expiry.
+Legacy documents are reconciled during authorized Ask calls. Large scopes may
+remain incomplete under the fixed work budgets.
+
+See [contracts, configuration and rollout](docs/note-ask.md) and
+[the consistency ADR](docs/adr/note-ask-index-consistency.md).
+[Implementation verification and changed files](docs/note-ask-implementation.md)
+record the actual local checks and external rollout gates.
+Dedicated Swagger: `/swagger/note-ask-v1/swagger.json`.
 
 ## Attachments
 

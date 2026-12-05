@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
@@ -13,6 +14,7 @@ using PikaNoteAPI.Infrastructure.Adapters.Http;
 using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
 using PikaNoteAPI.Infrastructure.Adapters.Http.Repositories;
 using PikaNoteAPI.Infrastructure.Services.Security;
+using PikaNoteAPI.Infrastructure.Services.NoteAsk;
 
 namespace PikaNoteAPI.Domain
 {
@@ -22,11 +24,13 @@ namespace PikaNoteAPI.Domain
         private readonly INoteFileRepository _noteFileRepository;
         private readonly IDataProtector _legacyAttachmentPathProtector;
         private readonly IConfiguration _configuration;
+        private readonly INoteAskIndex? _index;
         private ISecurityService? _securityService;
         public Notes(INoteRepository noteRepository,
                     INoteFileRepository noteFileRepository,
                     IDataProtectionProvider dataProtectionProvider,
-                    IConfiguration configuration
+                    IConfiguration configuration,
+                    INoteAskIndex? index = null
             )
         {
             this._noteRepository = noteRepository;
@@ -34,66 +38,97 @@ namespace PikaNoteAPI.Domain
             this._legacyAttachmentPathProtector =
                 dataProtectionProvider.CreateProtector("PikaNote.Attachments.ObjectPath.v1");
             _configuration = configuration;
+            _index = index;
         }
 
-        public async Task<string?> Add(
-            string token, 
+        public Task<string?> Add(
+            string token,
             NoteAddUpdateDto? n
-            )
+            ) => Add(token, n, CancellationToken.None);
+
+        public async Task<string?> Add(string token, NoteAddUpdateDto? n, CancellationToken cancellationToken)
         {
+            if (n == null || string.IsNullOrEmpty(n.Content))
+                throw new NoteAskException(400, "NOTE_CONTENT_REQUIRED", "Note content is required.");
             var noteObject = n.NewNote();
-            var result = await _noteFileRepository.CreateNoteObject(token, noteObject.Id, noteObject.BucketId, noteObject.HumanName, n.Content);
-            if (result == null)
+            noteObject.UpdateBucketId(await AuthorizeBucket(token, noteObject.BucketId, cancellationToken));
+            var operation = Guid.NewGuid().ToString("D");
+            noteObject.BeginCreation(operation);
+            await _noteRepository.AddAsync(noteObject, cancellationToken);
+            var result = await _noteFileRepository.CreateNoteObject(token, noteObject.Id, noteObject.BucketId,
+                noteObject.HumanName, n.Content, cancellationToken);
+            if (result == null || !Guid.TryParse(result.BucketId, out var resultBucket)
+                || resultBucket != Guid.Parse(noteObject.BucketId) || string.IsNullOrWhiteSpace(result.MachineName))
             {
-                return null;
+                throw new NoteAskException(503, "NOTE_WRITE_UNCONFIRMED", "The note write could not be confirmed.");
             }
-
-            noteObject.UpdateMachineName(result.MachineName);
-            var note = await _noteRepository.AddAsync(noteObject);
-                
-            return note.Id;
+            if (!await Metadata.Complete(noteObject.Id, noteObject.BucketId, operation,
+                result.MachineName, noteObject.HumanName, noteObject.Type, cancellationToken))
+                throw new NoteAskException(409, "NOTE_WRITE_PENDING", "The note requires write reconciliation.");
+            return noteObject.Id;
         }
 
-        public async Task<bool> Remove(string id)
-        {
-            return (await this._noteRepository.DeleteAsync(id));
-        }
+        public Task<bool> Remove(string id) =>
+            throw new NoteAskException(403, "NOTE_USER_REQUIRED", "Authorized deletion requires a user credential.");
 
-        public async Task<bool> UpdateNoteAsUser(NoteAddUpdateDto n, string id, string token)
+        public async Task<bool> RemoveAsUser(string token, string id, CancellationToken cancellationToken)
         {
-            try
+            var snapshot = await Metadata.Read(id, cancellationToken);
+            if (snapshot == null) return false;
+            await AuthorizeBucket(token, snapshot.Note.BucketId, cancellationToken);
+            if (snapshot.Note.ContentMutationState == "delete_pending" && snapshot.Note.ContentMutationId != null)
             {
-                var currentNote = await GetNoteByIdAsUser(token, id);
-                if (currentNote == null)
-                {
-                    return false;
-                }
-
-                var note = n.ToNote(id, currentNote.Type);
-                var result = await this._noteFileRepository.UpdateNoteObject(
-                    token,
-                    currentNote.MachineName,
-                    currentNote.BucketId,
-                    n.Name,
-                    n.Content
-                );
-                if (result == null) { return false; }
-                if (!string.Equals(result.BucketId, currentNote.BucketId, StringComparison.OrdinalIgnoreCase))
-                    return false;
-                await _noteRepository.UpdateNoteFieldsAsync(
-                    id, currentNote.BucketId, result.MachineName, n.Name, note.Type);
+                await Invalidate(snapshot.Note);
+                if (!await Metadata.Delete(snapshot, snapshot.Note.ContentMutationId, cancellationToken)) throw Conflict();
                 return true;
             }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Note update failed ({ex.GetType().Name})");
-                return false;
-            }
+            var operation = Guid.NewGuid().ToString("D");
+            var fence = await Metadata.Begin(snapshot, operation, true, cancellationToken);
+            if (fence == null) throw Conflict();
+            await Invalidate(snapshot.Note);
+            if (!await Metadata.Delete(fence, operation, cancellationToken)) throw Conflict();
+            return true;
+        }
+
+        public Task<bool> UpdateNoteAsUser(NoteAddUpdateDto n, string id, string token) =>
+            UpdateNoteAsUser(n, id, token, CancellationToken.None);
+
+        public async Task<bool> UpdateNoteAsUser(NoteAddUpdateDto n, string id, string token, CancellationToken cancellationToken)
+        {
+            if (n == null || string.IsNullOrEmpty(n.Content))
+                throw new NoteAskException(400, "NOTE_CONTENT_REQUIRED", "Note content is required.");
+            var snapshot = await Metadata.Read(id, cancellationToken);
+            if (snapshot == null) return false;
+            await AuthorizeBucket(token, snapshot.Note.BucketId, cancellationToken);
+            var operation = Guid.NewGuid().ToString("D");
+            if (await Metadata.Begin(snapshot, operation, false, cancellationToken) == null) throw Conflict();
+            await Invalidate(snapshot.Note);
+            var note = n.ToNote(id, snapshot.Note.Type);
+            var result = await _noteFileRepository.UpdateNoteObject(token,
+                snapshot.Note.MachineName, snapshot.Note.BucketId, n.Name, n.Content, cancellationToken);
+            if (result == null || !string.Equals(result.BucketId, snapshot.Note.BucketId, StringComparison.OrdinalIgnoreCase))
+                throw new NoteAskException(503, "NOTE_WRITE_UNCONFIRMED", "The note write could not be confirmed.");
+            if (!await Metadata.Complete(id, snapshot.Note.BucketId, operation, result.MachineName,
+                n.Name, note.Type, cancellationToken)) throw Conflict();
+            return true;
+        }
+
+        private INoteAskMetadata Metadata => _noteRepository as INoteAskMetadata
+            ?? throw new NoteAskException(503, "NOTE_METADATA_UNAVAILABLE", "Versioned note metadata is unavailable.");
+
+        private static NoteAskException Conflict() => new(409, "NOTE_WRITE_PENDING", "The note changed or requires write reconciliation.");
+
+        private async Task Invalidate(Note note)
+        {
+            if (_index == null || !bool.TryParse(_configuration["NoteAsk:IndexEnabled"], out var enabled) || !enabled) return;
+            using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            try { await _index.Invalidate(Guid.Parse(note.BucketId), Guid.Parse(note.Id), deadline.Token); }
+            catch (Exception) { /* Cosmos fence remains authoritative when the derived index is unavailable. */ }
         }
 
         public async Task<IList<Note>> FindByDate(DateTime d, IList<Note> notes)
         {
-            return (await this._noteRepository.GetByDateAsync(d)).ToList();
+            return notes.Where(note => note.Timestamp.Date == d.Date).ToList();
         }
 
         public async Task<NoteDTO?> GetNoteByIdAsUser(string token, string id)
@@ -127,42 +162,77 @@ namespace PikaNoteAPI.Domain
             return new AuthorizedExportNote(note.Id, note.BucketId, note.HumanName, content, note.Type);
         }
 
-        public async Task<IList<Note>> SearchNotes(string token, string bucketId, string query, int maxResults = 20, int page = 1)
+        public Task<IList<Note>> SearchNotes(string token, string bucketId, string query, int maxResults = 20, int page = 1) =>
+            SearchNotes(token, bucketId, query, maxResults, page, CancellationToken.None);
+
+        public async Task<IList<Note>> SearchNotes(string token, string bucketId, string query, int maxResults, int page,
+            CancellationToken cancellationToken)
         {
-            if (string.IsNullOrEmpty(bucketId) || string.IsNullOrEmpty(query))
-            {
-                return [];
-            }
-            var offset = (page - 1) * maxResults;
-            var notes = (await this._noteRepository.SearchByNameAsync(bucketId, query, maxResults, offset)).ToList();
+            if (string.IsNullOrWhiteSpace(query) || query.Length > 500 || maxResults is < 1 or > 100 || page < 1
+                || (long)(page - 1) * maxResults > int.MaxValue)
+                throw new NoteAskException(400, "NOTE_SEARCH_INVALID", "Search input or paging is invalid.");
+            bucketId = await AuthorizeBucket(token, bucketId, cancellationToken);
+            var offset = checked((page - 1) * maxResults);
+            var notes = (await _noteRepository.SearchByNameAsync(bucketId, query, maxResults, offset, cancellationToken)).ToList();
+            await AuthorizeCandidates(token, bucketId, notes, cancellationToken);
             return notes;
         }
 
-        public async Task<IList<Note>> GetNotesAsUser(string token, string? bucketId = null, int offset = 0, int pageSize = 10, int order = 0)
-        {
-            if (string.IsNullOrEmpty(bucketId))
-            {
-                return [];
-            }
-            var notes = this._noteRepository.GetRange(bucketId, offset, pageSize, order).AsQueryable();
-            var ids = notes.Select(n => n.Id).ToList();
-            if (_securityService == null) throw new IllegalNoteFileAccess();
-            var notesWithBids = new Dictionary<Guid, Guid>();
-            ids.ForEach(id =>
-            {
-                notesWithBids.Add(Guid.Parse(id), Guid.Parse(bucketId));
-            });
-            var notesIds = await _securityService.HasNotesAccess(token, notesWithBids);
-            if (notesIds != null)
-            {
-                var notesAsList = notes.ToList();
-                notesAsList.RemoveAll(n =>
-                    notesIds.ContainsKey(Guid.Parse(n.Id)) && notesIds[Guid.Parse(n.Id)] == false
-                );
-                return notesAsList;
-            }
+        public Task<IList<Note>> GetNotesAsUser(string token, string? bucketId = null, int offset = 0, int pageSize = 10, int order = 0) =>
+            GetNotesAsUser(token, bucketId!, offset, pageSize, order, CancellationToken.None);
 
-            throw new ApplicationException("It appears that something failed while downloading notes");
+        public async Task<IList<Note>> GetNotesAsUser(string token, string bucketId, int offset, int pageSize, int order,
+            CancellationToken cancellationToken)
+        {
+            if (offset < 0 || pageSize is < 1 or > 100 || order is < 0 or > 1 || (long)offset + pageSize > int.MaxValue)
+                throw new NoteAskException(400, "NOTE_LIST_INVALID", "List paging is invalid.");
+            bucketId = await AuthorizeBucket(token, bucketId, cancellationToken);
+            var notes = (await _noteRepository.GetRangeAsync(bucketId, offset, pageSize, order, cancellationToken)).ToList();
+            await AuthorizeCandidates(token, bucketId, notes, cancellationToken);
+            return notes;
+        }
+
+        private async Task<string> AuthorizeBucket(string token, string bucketId, CancellationToken cancellationToken)
+        {
+            if (!Guid.TryParse(bucketId, out var id) || id == Guid.Empty)
+                throw new NoteAskException(400, "NOTE_BUCKET_INVALID", "A valid selected bucket is required.");
+            var access = await Access(token, new() { [id] = id }, cancellationToken);
+            if (!access[id])
+                throw new NoteAskException(403, "NOTE_BUCKET_DENIED", "The selected bucket is not accessible.");
+            return id.ToString("D");
+        }
+
+        private async Task AuthorizeCandidates(string token, string bucketId, List<Note> notes, CancellationToken cancellationToken)
+        {
+            var map = new Dictionary<Guid, Guid>();
+            foreach (var note in notes)
+            {
+                if (!Guid.TryParse(note.Id, out var id) || id == Guid.Empty
+                    || !Guid.TryParse(note.BucketId, out var bucket) || bucket != Guid.Parse(bucketId) || !map.TryAdd(id, bucket))
+                    throw new NoteAskException(502, "NOTE_METADATA_INVALID", "Note metadata is invalid.");
+            }
+            if (map.Count == 0) return;
+            var access = await Access(token, map, cancellationToken);
+            notes.RemoveAll(note => !access[Guid.Parse(note.Id)]);
+        }
+
+        private async Task<Dictionary<Guid, bool>> Access(string token, Dictionary<Guid, Guid> map, CancellationToken cancellationToken)
+        {
+            if (_securityService == null)
+                throw new NoteAskException(503, "NOTE_AUTHORIZATION_UNAVAILABLE", "Note authorization is unavailable.");
+            try
+            {
+                var result = await _securityService.HasNotesAccess(token, map, cancellationToken);
+                if (result == null || map.Keys.Any(key => !result.ContainsKey(key)))
+                    throw new NoteAskException(503, "NOTE_AUTHORIZATION_INCOMPLETE", "Note authorization is unavailable.");
+                return result;
+            }
+            catch (NoteAskException) { throw; }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception)
+            {
+                throw new NoteAskException(503, "NOTE_AUTHORIZATION_UNAVAILABLE", "Note authorization is unavailable.");
+            }
         }
 
         public void ConfigureSecurityService(ISecurityService securityService)
@@ -172,7 +242,7 @@ namespace PikaNoteAPI.Domain
 
         public void ConfigureNoteStorageHttpClient(NoteStorageHttpClient noteStorageHttpClient)
         {
-           this._noteFileRepository.ConfigureNoteStorageHttpClient(noteStorageHttpClient); 
+            this._noteFileRepository.ConfigureNoteStorageHttpClient(noteStorageHttpClient);
         }
 
         public bool HasSecurityConfigured()
