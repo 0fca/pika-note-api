@@ -140,6 +140,27 @@ public class AttachmentPersistenceTests
     }
 
     [Fact]
+    public async Task ExportAuthorizationRunsBeforeFetchingSavedContent()
+    {
+        var fixture = new Fixture();
+        fixture.Service.ConfigureSecurityService(new AllowSecurity(false));
+        var error = await Assert.ThrowsAsync<AttachmentRequestException>(
+            () => fixture.Service.ReadForExport("user", fixture.Note.Id));
+        Assert.Equal(403, error.StatusCode);
+        Assert.Equal(0, fixture.Files.ContentReads);
+    }
+
+    [Fact]
+    public async Task ExportReadsAuthoritativeSavedNoteAndBucket()
+    {
+        var fixture = new Fixture();
+        var result = await fixture.Service.ReadForExport("user", fixture.Note.Id);
+        Assert.Equal(fixture.Note.Id, result!.Id);
+        Assert.Equal(fixture.Note.BucketId, result.BucketId);
+        Assert.Equal(1, fixture.Files.ContentReads);
+    }
+
+    [Fact]
     public async Task MetadataListDoesNotInitializeDownloadsAndActionsAreFresh()
     {
         var fixture = new Fixture();
@@ -208,7 +229,12 @@ public class AttachmentPersistenceTests
         public string? InvalidReference { get; set; }
         public string? MissingReference { get; set; }
         public bool LastInitialize { get; private set; }
-        public Task<string> GetNoteContentByIdAsUser(string token, string objectName, string bucketId) => Task.FromResult("content");
+        public int ContentReads { get; private set; }
+        public Task<string> GetNoteContentByIdAsUser(string token, string objectName, string bucketId)
+        {
+            ContentReads++;
+            return Task.FromResult("content");
+        }
         public Task<AddNoteResultDTO?> CreateNoteObject(string token, string objectName, string bucketId, string humanName, string content) =>
             throw new NotSupportedException();
         public Task<UpdateNoteResultDTO?> UpdateNoteObject(string token, string objectName, string bucketId, string humanName, string content) =>

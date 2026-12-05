@@ -9,5 +9,8 @@ namespace PikaNoteAPI.Domain.Models.DTO
 
         [JsonPropertyName("bucketName")]
         public string BucketName { get; set; } = string.Empty;
+
+        [JsonPropertyName("encrypted")]
+        public bool? Encrypted { get; set; }
     }
 }

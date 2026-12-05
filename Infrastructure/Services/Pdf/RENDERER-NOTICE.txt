@@ -1,0 +1,56 @@
+PikaNote PDF rendering
+
+PdfNoteRenderer implements IPdfNoteRenderer and has a public parameterless
+constructor. PdfRenderDocument carries the saved title, content, and type
+("note" or "sheet"). ContainsMaskedContent parses the same saved formats used
+by RenderAsync; callers must obtain explicit consent before rendering masks.
+Rendering always emits their saved values as selectable plaintext, never
+interactive form controls. A conservative sheet mask warning can include stale
+presentation entries; it cannot expose a masked value without warning.
+
+The renderer uses the MIT-licensed PDFsharp-MigraDoc package pinned to 6.2.4.
+It draws styled text through PDFsharp rather than MigraDoc's font model, so
+underline and actual strikeout decorations are both preserved. Do not upgrade
+this package without reviewing the license of the exact replacement release.
+AngleSharp 1.11.0 is an MIT-licensed, pinned HTML tokenizer/parser; no browser,
+network loader, scripting context, or arbitrary CSS evaluator is created.
+System.Security.Cryptography.Pkcs 10.0.15 overrides PDFsharp's vulnerable
+transitive 8.0.1 dependency. The host's preexisting dependencies may have
+separate advisories; those are outside this renderer's dependency changes.
+
+Unmodified Liberation Sans 2.1.5 Regular, Bold, Italic, and BoldItalic fonts
+are embedded in the API assembly. They cover English, Polish, and Ukrainian.
+Their SIL Open Font License 1.1 copyright/license notice is in Fonts.
+The font resolver uses these resources in published deployments without an
+installed font package, OS-specific drawing library, or caller-selected path.
+Dependency notices and the font license are copied to build/publish output.
+
+Fixed formatting: A4 portrait rich text, A4 landscape sheets, 36 pt margins,
+11 pt body text, fixed h1-h6 sizes, and 9 pt sheet cells. Inline b/strong,
+i/em, u, s/strike/del and literal font-weight, font-style, text-decoration
+declarations are supported. Other CSS, custom sizes/colors, remote resources,
+images, embedded documents, scripts, stylesheets, links/actions and interactive
+widgets are not rendered. Links retain their text. Checkboxes use [x]/[ ].
+Nested lists use static bullets/ordinals. This is not a browser-fidelity HTML
+renderer. Unsupported Unicode glyphs outside the bundled family's coverage
+have no external fallback.
+
+Sheet normalization supports structured columns/rows/presentation, record
+arrays, header-plus-data matrices, quoted CSV/TSV/semicolon/colon-delimited
+text, and legacy content/csv/rows envelopes, including nested JSON strings.
+Trailing empty rows and default-named empty columns are omitted; custom
+headers, internal blank rows, and all meaningful data remain. Sheets are
+split into bands of at most six readable columns. Tall cells and full column
+headers continue over pages rather than clipping. On continuation pages
+headers repeat up to three lines; each full header is printed once per band.
+
+Hard ceilings (callers may enforce smaller deployment limits):
+  2 MiB combined UTF-8 title/content, 2000 sheet data rows, 200 columns,
+  10 sheet wrapper layers, 32 JSON levels, 64 HTML nesting levels,
+  100000 HTML tokens/nodes, 20000 HTML blocks, 250000 laid-out lines,
+  500 pages, 32 MiB serialized output, two concurrent render operations.
+Oversized/invalid input throws ArgumentException. Cancellation is checked
+before generation, while laying out and when writing. No output is copied
+until the PDF has been successfully generated within its size ceiling;
+callers own partial-output cleanup if cancellation or I/O fails during copy.
+Private App_Data/pdf-exports content is explicitly excluded from publishing.

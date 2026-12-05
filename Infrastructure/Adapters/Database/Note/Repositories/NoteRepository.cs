@@ -114,7 +114,8 @@ namespace PikaNoteAPI.Adapters.Database.Note.Repositories
                 {
                     PatchOperation.Set("/machineName", machineName),
                     PatchOperation.Set("/humanName", humanName),
-                    PatchOperation.Set("/type", type)
+                    PatchOperation.Set("/type", type),
+                    PatchOperation.Set("/timestamp", DateTime.UtcNow)
                 },
                 new PatchItemRequestOptions
                 {

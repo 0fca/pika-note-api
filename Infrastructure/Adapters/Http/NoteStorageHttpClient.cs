@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Security.Authentication;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
@@ -13,6 +14,7 @@ using Microsoft.AspNetCore.WebUtilities;
 using OpenIddict.Client;
 using PikaNoteAPI.Domain.Models.DTO;
 using PikaNoteAPI.Infrastructure.Adapters.Http.DTO;
+using PikaNoteAPI.Infrastructure.Services.Pdf;
 
 namespace PikaNoteAPI.Infrastructure.Adapters.Http;
 
@@ -284,6 +286,85 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
         catch (HttpRequestException httpRequestException)
         {
             return [];
+        }
+    }
+
+    public async Task<PdfCoreReceipt> StorePdf(string token, PdfCoreUpload upload, CancellationToken cancellationToken)
+    {
+        using var http = await CreateAuthenticatedClient();
+        using var body = new StringContent(JsonSerializer.Serialize(new
+        {
+            upload.BucketId, upload.NoteId, upload.ExportId, upload.FileName,
+            upload.ContentSha256, upload.Content, userToken = token
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web)), Encoding.UTF8, "application/json");
+        using var response = await http.PostAsync(
+            $"{http.BaseAddress!.AbsoluteUri.TrimEnd('/')}/NotePdfStorage/Store", body, cancellationToken);
+        return await ReadPdfStorageResponse(response, cancellationToken);
+    }
+
+    internal async Task<PdfCoreReceipt> ReadPdfStorageResponse(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        if (!response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.Accepted)
+        {
+            var code = await ReadPdfErrorCode(response, cancellationToken);
+            var status = response.StatusCode switch
+            {
+                HttpStatusCode.Unauthorized when code == "invalid_user_token" => 401,
+                HttpStatusCode.Unauthorized => 502,
+                HttpStatusCode.Forbidden => 403,
+                HttpStatusCode.Conflict => 409,
+                HttpStatusCode.RequestEntityTooLarge => 413,
+                HttpStatusCode.NotFound => 404,
+                HttpStatusCode.Accepted => 503,
+                HttpStatusCode.ServiceUnavailable => 503,
+                _ => 502
+            };
+            var trace = response.Headers.TryGetValues("X-Pika-Pdf-Trace", out var values) ? values.FirstOrDefault() : null;
+            if (trace is not null && (trace.Length > 80 || !trace.All(character =>
+                    char.IsAsciiLetterOrDigit(character) || character is ':' or '-' or '_')))
+                trace = null;
+            _logger.LogWarning("Pika Core PDF storage rejected request: StatusCode={StatusCode}, Code={Code}, CoreTraceId={CoreTraceId}",
+                (int)response.StatusCode, code, trace);
+            throw new PdfExportException(status, "core_storage_failed", "The PDF could not be stored in Pika Core.");
+        }
+        var result = await JsonSerializer.DeserializeAsync<PdfCoreReceipt>(
+            await response.Content.ReadAsStreamAsync(cancellationToken), cancellationToken: cancellationToken);
+        if (result is not { Stored: true } || string.IsNullOrWhiteSpace(result.ObjectPath)
+            || string.IsNullOrWhiteSpace(result.DisplayName)
+            || result.ContentType != "application/pdf" || result.Size <= 0)
+            throw new PdfExportException(502, "invalid_storage_receipt", "Pika Core did not confirm durable PDF storage.");
+        return result;
+    }
+
+    private static async Task<string> ReadPdfErrorCode(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        if (response.Content.Headers.ContentLength > 8192)
+            return "unknown";
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            var bytes = new byte[8193];
+            var count = await stream.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken);
+            if (count > 8192)
+                return "unknown";
+            using var document = JsonDocument.Parse(bytes.AsMemory(0, count));
+            if (document.RootElement.ValueKind != JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("code", out var code)
+                || code.ValueKind != JsonValueKind.String)
+                return "unknown";
+            return code.GetString() switch
+            {
+                "invalid_service_token" or "service_role_required" or "invalid_request" or "pdf_too_large"
+                    or "identity_unavailable" or "invalid_user_token" or "user_role_denied" or "bucket_not_found"
+                    or "user_bucket_denied" or "invalid_pdf" or "pdf_not_permitted" or "receipt_unavailable"
+                    or "storage_pending" or "storage_unavailable" or "storage_upload_rejected" or "export_not_found" or "export_conflict"
+                    or "export_not_stored" => code.GetString()!,
+                _ => "unknown"
+            };
+        }
+        catch (Exception exception) when (exception is JsonException or System.IO.IOException or HttpRequestException)
+        {
+            return "unknown";
         }
     }
 

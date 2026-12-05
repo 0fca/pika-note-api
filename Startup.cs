@@ -29,6 +29,8 @@ using PikaNoteAPI.Infrastructure.Adapters.Http;
 using PikaNoteAPI.Infrastructure.Adapters.Http.Repositories;
 using PikaNoteAPI.Infrastructure.Services.Chat;
 using PikaNoteAPI.Infrastructure.Services.Security;
+using PikaNoteAPI.Infrastructure.Services.Pdf;
+using PikaNoteAPI.Application.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authorization.Policy;
 using static OpenIddict.Validation.OpenIddictValidationEvents;
@@ -180,6 +182,7 @@ namespace PikaNoteAPI
                 builder
                     .AllowCredentials()
                     .WithOrigins("http://note.cloud.localhost:8080", "https://note.lukas-bownik.net", "https://note.cloud.localhost:8443")
+                    .WithExposedHeaders("Content-Disposition")
                     .AllowAnyMethod()
                     .AllowAnyHeader();
             }));
@@ -211,6 +214,17 @@ namespace PikaNoteAPI
                     serviceProvider.GetRequiredService<IDataProtectionProvider>())
                     .GetAwaiter().GetResult());
             services.AddSingleton<IBuckets, Buckets>();
+            services.AddSingleton<INoteExportAccess>(provider => (INoteExportAccess)provider.GetRequiredService<INotes>());
+            services.Configure<PdfExportOptions>(Configuration.GetSection("PdfExport"));
+            services.AddSingleton(TimeProvider.System);
+            services.AddSingleton<IPdfNoteRenderer, PdfNoteRenderer>();
+            services.AddSingleton<PdfArtifactStore>();
+            services.AddSingleton<IPdfCoreStorage, PdfCoreStorage>();
+            services.AddSingleton<IPdfNoteAttachmentWriter, PdfNoteAttachmentWriter>();
+            services.AddSingleton<PdfExportService>();
+            services.AddScoped<PdfExportRequestAuthorization>();
+            services.AddScoped<PdfExportOperations>();
+            services.AddHostedService<PdfExportCleanupService>();
             services.AddControllers();
         }
 
@@ -248,7 +262,8 @@ namespace PikaNoteAPI
             {
                 var controller = context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()
                     ?.ControllerTypeInfo.AsType();
-                return controller == typeof(NotesController) || controller == typeof(AttachmentController);
+                return controller == typeof(NotesController) || controller == typeof(AttachmentController)
+                    || controller == typeof(PdfExportController);
             }, branch => branch.UseMiddleware<NoteFileStorageSecurity>());
             app.UseEndpoints(endpoints =>
             {

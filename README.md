@@ -100,3 +100,35 @@ Before rollout, verify conditional attachment patches and concurrent writes
 against the target Cosmos account, then exercise attachment authentication,
 buffering, and navigation with the real identity provider, storage, and browser
 origins. The focused tests use controlled substitutes for these services.
+
+## PDF exports
+
+Deploy Core's `NotePdfStorage/Store` contract and encrypted bucket metadata
+before deploying this API and the frontend. PDF creation, direct download and
+Core storage require `AdministratorOrModerator` and current note/bucket access.
+The API reads saved note content; masked values require a short-lived,
+user/content-bound plaintext-export confirmation. The renderer is local,
+browserless PDFsharp/MigraDoc 6.2.4 with bundled font license notices.
+
+Configure `PdfExport:Directory` (or `PdfExport__Directory`) to a private writable
+directory outside the web root. The default is `App_Data/pdf-exports`.
+`Lifetime` defaults to `00:15:00`; `SweepInterval` defaults to `00:01:00`.
+`MaxContentBytes`, `MaxPdfBytes`, `MaxConcurrentGeneration` and
+`GenerationTimeout` bound resources.
+Never serve, log, back up as public content, or include this directory in a
+deployment artifact. Persist Data Protection keys across API restarts.
+
+This implementation intentionally supports a **single API instance with local
+artifact storage**. An exclusive directory lock rejects another instance
+sharing that directory. Do not load-balance exports across independent local
+directories; shared/distributed artifact storage and leases must be implemented
+before enabling multiple API instances.
+
+The temporary PDF is removed after successful response copy/flush (not proof
+that a browser saved it), or immediately after a durable Core storage receipt,
+before optional attachment creation. Failed or abandoned attempts are expired
+by startup/periodic cleanup. A failed transfer can be retried while available;
+an ambiguous Core upload must be reconciled, not re-uploaded blindly. Store
+retries can finish an attachment without recreating the PDF. Filesystem deletion
+failures are logged safely and retried by cleanup rather than reported as
+successful deletion.
