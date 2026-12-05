@@ -91,8 +91,8 @@ internal sealed class ValidatedUserAuthenticationMiddleware(
         context.Response.Headers["X-Pika-Auth-Diagnostic-Id"] = context.TraceIdentifier;
         context.Response.StatusCode = status;
         logger.LogWarning(
-            "User authentication rejected: Diagnostic ID: {DiagnosticId}; status: {StatusCode}; reason: {Reason}; identity cookie present: {CookiePresent}; identity cookie count: {CookieCount}.",
+            "User authentication rejected: Diagnostic ID: {DiagnosticId}; status: {StatusCode}; reason: {Reason}; identity cookie present: {CookiePresent}; identity cookie count: {CookieCount}; endpoint: {Endpoint}; method: {Method}.",
             context.TraceIdentifier, status, reason, Startup.CountIdentityCookies(context.Request) > 0,
-            Startup.CountIdentityCookies(context.Request));
+            Startup.CountIdentityCookies(context.Request), context.GetEndpoint()?.DisplayName, context.Request.Method);
     }
 }
