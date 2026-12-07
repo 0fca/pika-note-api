@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
 using PikaNoteAPI.Domain.Contract;
 
 namespace PikaNoteAPI.Infrastructure.Services.NoteAsk;
@@ -15,12 +16,62 @@ public sealed record NoteAskCoverage(bool Complete, int Inspected, int Excluded,
     IReadOnlyList<NoteAskScopeNote>? Scope = null);
 
 public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNoteReader core,
-    INoteAskIndex index, INoteAskExtractor extractor, IOptions<NoteAskOptions> options)
+    INoteAskIndex index, INoteAskExtractor extractor, IOptions<NoteAskOptions> options,
+    ILogger<NoteAskIndexCoordinator>? logger = null)
 {
     public static string Hash(string content) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
 
+    // The successful Core write and completed Cosmos revision identify the submitted content.
+    // Ask still verifies the actual canonical content/hash/chunk before using this derived evidence.
+    public async Task IndexConfirmedMutation(string token, string id, string bucket, string revision,
+        string content, CancellationToken cancellationToken)
+    {
+        if (!options.Value.IndexEnabled || !Guid.TryParse(bucket, out var bucketId) || bucketId == Guid.Empty
+            || !Guid.TryParse(id, out var noteId) || noteId == Guid.Empty) return;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(options.Value.MutationIndexSeconds));
+        var ct = deadline.Token;
+        using var timing = NoteAskDiagnostics.Measure("mutation_index");
+        try
+        {
+            await core.Authorize(token, bucketId, ct);
+            if (await core.Encryption(token, bucketId, ct) != false)
+            {
+                await index.Purge(bucketId, ct);
+                return;
+            }
+            var snapshot = await metadata.Read(id, ct);
+            if (snapshot == null || snapshot.Note.ContentMutationState != "ready"
+                || snapshot.Note.ContentRevision != revision || snapshot.Note.Id != id
+                || !Guid.TryParse(snapshot.Note.BucketId, out var actualBucket) || actualBucket != bucketId
+                || string.IsNullOrEmpty(snapshot.ETag) || string.IsNullOrEmpty(snapshot.Note.MachineName)
+                || snapshot.Note.HumanName.Length > 160) return;
+            var extraction = extractor.Extract(content, snapshot.Note.Type);
+            if (!extraction.Complete || extraction.Chunks.Count == 0) return;
+            // Recheck the revision and encryption immediately before publishing.
+            await core.Authorize(token, bucketId, ct);
+            if (await core.Encryption(token, bucketId, ct) != false)
+            {
+                await index.Purge(bucketId, ct);
+                return;
+            }
+            var current = await metadata.Read(id, ct);
+            if (current == null || !Same(snapshot, current)) return;
+            await index.Activate(new(bucketId, noteId, revision, snapshot.ETag, Hash(content),
+                snapshot.Note.HumanName, extraction.Chunks), ct);
+            // Cross-store atomicity is not assumed. A concurrent mutation may leave stale
+            // derived rows; candidate verification rejects them and backfill repairs them.
+        }
+        catch (Exception exception)
+        {
+            logger?.LogWarning("NoteAsk mutation indexing deferred. ExceptionType={ExceptionType} InnerType={InnerType} SqlState={SqlState}",
+                exception.GetType().Name, exception.InnerException?.GetType().Name, NoteAskDiagnostics.SqlState(exception));
+        }
+    }
+
     public async Task<NoteAskCoverage> Refresh(string token, Guid bucketId, CancellationToken cancellationToken)
     {
+        using var timing = NoteAskDiagnostics.Measure("refresh");
         await core.Authorize(token, bucketId, cancellationToken);
         var encrypted = await core.Encryption(token, bucketId, cancellationToken);
         if (encrypted != false)
@@ -28,7 +79,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
             await index.Purge(bucketId, cancellationToken);
             return new(false, 0, 1, 0);
         }
-        await index.CheckSchema(cancellationToken);
+        using (NoteAskDiagnostics.Measure("schema")) await index.CheckSchema(cancellationToken);
         var progress = await index.GetProgress(bucketId, cancellationToken);
         // A saved continuation schedules work only; it never establishes current coverage.
         var cursor = progress?.Cursor;
@@ -43,8 +94,9 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         do
         {
             pages++;
-            var page = await metadata.Page(bucketId, cursor,
-                1, cancellationToken);
+            NoteAskPage page;
+            using (NoteAskDiagnostics.Measure("metadata_page"))
+                page = await metadata.Page(bucketId, cursor, 1, cancellationToken);
             if (page.Notes.Count > 1)
                 throw new NoteAskException(502, "NOTE_ASK_INVALID_METADATA", "The metadata page exceeds its bound.");
             foreach (var snapshot in page.Notes)
@@ -106,11 +158,13 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         {
             var before = await metadata.Read(snapshot.Note.Id, ct);
             if (before == null || !Same(snapshot, before)) return null;
-            var content = await core.Content(token, bucketId, before.Note.MachineName, ct);
+            string content;
+            using (NoteAskDiagnostics.Measure("content_read"))
+                content = await core.Content(token, bucketId, before.Note.MachineName, ct);
             var after = await metadata.Read(snapshot.Note.Id, ct);
             if (after == null || !Same(before, after)) return null;
             var extraction = extractor.Extract(content, after.Note.Type);
-            if (!extraction.Complete)
+            if (!extraction.Complete || extraction.Chunks.Count == 0)
             {
                 await index.Invalidate(bucketId, noteId, ct);
                 return null;
@@ -164,6 +218,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
 
     public async Task<bool> Verify(string token, NoteAskCandidate candidate, CancellationToken cancellationToken)
     {
+        using var timing = NoteAskDiagnostics.Measure("candidate_verify");
         var snapshot = await metadata.Read(candidate.NoteId.ToString("D"), cancellationToken);
         if (snapshot == null || snapshot.Note.ContentMutationState != "ready"
             || snapshot.Note.ContentRevision != candidate.Revision || snapshot.ETag != candidate.ETag

@@ -28,6 +28,54 @@ public sealed class NoteAskServiceTests
     }
 
     [Fact]
+    public async Task WarmMatchUsesExistingEvidenceWithoutFullRefresh()
+    {
+        using var fixture = new NoteAskFixture();
+        fixture.Add("Infrastructure", "<p>WireGuard peers.</p>");
+        Assert.Equal("found", (await fixture.Ask("WireGuard")).Status);
+        fixture.Metadata.Invocations.Clear();
+        fixture.Index.Invocations.Clear();
+        var result = await fixture.Ask("WireGuard");
+        Assert.Equal("found", result.Status);
+        Assert.False(result.RetrievalComplete);
+        fixture.Metadata.Verify(value => value.Page(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<int>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        fixture.Index.Verify(value => value.Activate(It.IsAny<NoteAskDocument>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ConfirmedMutationIndexesSubmittedContentWithoutDownloadingIt()
+    {
+        using var fixture = new NoteAskFixture();
+        var snapshot = fixture.Add("Infrastructure", "<p>WireGuard peers.</p>");
+        var options = Microsoft.Extensions.Options.Options.Create(fixture.Options);
+        var coordinator = new NoteAskIndexCoordinator(fixture.Metadata.Object, fixture.Core.Object,
+            fixture.Index.Object, new NoteAskExtractor(options), options);
+        await coordinator.IndexConfirmedMutation("user", snapshot.Note.Id, fixture.Bucket.ToString(),
+            snapshot.Note.ContentRevision!, fixture.Content[snapshot.Note.MachineName], default);
+        fixture.Index.Verify(value => value.Activate(It.Is<NoteAskDocument>(d =>
+            d.Revision == snapshot.Note.ContentRevision && d.ETag == snapshot.ETag),
+            It.IsAny<CancellationToken>()), Times.Once);
+        fixture.Core.Verify(value => value.Content(It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ConfirmedMutationNeverIndexesEncryptedBucket()
+    {
+        using var fixture = new NoteAskFixture();
+        var snapshot = fixture.Add("Private", "<p>WireGuard peers.</p>");
+        fixture.Core.Setup(value => value.Encryption("user", fixture.Bucket, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var options = Microsoft.Extensions.Options.Options.Create(fixture.Options);
+        var coordinator = new NoteAskIndexCoordinator(fixture.Metadata.Object, fixture.Core.Object,
+            fixture.Index.Object, new NoteAskExtractor(options), options);
+        await coordinator.IndexConfirmedMutation("user", snapshot.Note.Id, fixture.Bucket.ToString(),
+            snapshot.Note.ContentRevision!, fixture.Content[snapshot.Note.MachineName], default);
+        fixture.Index.Verify(value => value.Activate(It.IsAny<NoteAskDocument>(), It.IsAny<CancellationToken>()), Times.Never);
+        fixture.Index.Verify(value => value.Purge(fixture.Bucket, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task NoMatchRequiresCompleteCurrentCoverageAndNeverCallsInference()
     {
         using var fixture = new NoteAskFixture();

@@ -132,6 +132,26 @@ Crash/ambiguous write recovery:
    intentionally no automatic expiry repair or new repair/refresh endpoint.
 5. Reenable index use only after a subsequent authorized fresh Ask sweep.
 
+### Mutation-driven indexing revision
+
+Confirmed create/update attempts a bounded, request-bound write-through using
+the submitted content and completed Cosmos revision/ETag. Authorization,
+explicit unencrypted status, extraction exclusions and revision checks apply.
+No detached user credential is retained. Failure does not fail the confirmed
+note write; authorized Ask backfill remains available. The submitted content
+hash is provisional until the canonical Core content and exact extracted
+chunk are verified by Ask. Cross-store races can leave stale derived rows;
+they are not eligible evidence without current verification.
+
+Ask searches the existing index first after authorization, encryption and
+schema checks. A verified warm match skips the full bucket scan and reports
+retrievalComplete:false conservatively. A miss triggers the existing bounded
+authorized refresh and another search; definitive not_found still requires
+complete current coverage. Matching warm requests do not backfill unrelated
+legacy notes. No new endpoint, migration, or background credential retention.
+Stage timings use note_ask.stage.duration with a bounded stage label.
+Unexpected exceptions log types and SQLSTATE only, never raw messages.
+
 ## Configuration
 
 Secrets are injected through environment/secret manager, never committed.
@@ -148,8 +168,9 @@ credentials and do not prevent normal API startup/editing.
 | `AskCapacity` | 8; 1-32, immediate 429, no queue |
 | `ReadCapacity` | 4; 1-4 shared active content readers |
 | `InferenceCapacity` | 2; 1-2, immediate 429 |
-| `TotalSeconds` | 15; 1-15, includes HTTP auth and final verification |
-| `RetrievalSeconds` | 3; 1-3 for refresh/retrieval; final security checks share total budget |
+| `TotalSeconds` | 45; 1-60, includes HTTP auth and final verification |
+| `RetrievalSeconds` | 15; 1-30, no greater than total; final security checks share total budget |
+| `MutationIndexSeconds` | 3; 1-5, best-effort write-through after confirmed mutation |
 | `InferenceSeconds` | 10; 1-10 |
 | `ChatBaseUrl` | fixed HTTPS origin; required for synthesis |
 | `ChatIssuer` | trusted HTTPS Keycloak issuer for dedicated client registration |

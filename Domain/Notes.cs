@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Pika.Domain.Notes.Data;
 using PikaNoteAPI.Adapters.Database.Note.Repositories;
 using PikaNoteAPI.Domain.Contract;
@@ -25,12 +26,13 @@ namespace PikaNoteAPI.Domain
         private readonly IDataProtector _legacyAttachmentPathProtector;
         private readonly IConfiguration _configuration;
         private readonly INoteAskIndex? _index;
+        private readonly IServiceScopeFactory? _indexScopes;
         private ISecurityService? _securityService;
         public Notes(INoteRepository noteRepository,
                     INoteFileRepository noteFileRepository,
                     IDataProtectionProvider dataProtectionProvider,
                     IConfiguration configuration,
-                    INoteAskIndex? index = null
+                    INoteAskIndex? index = null, IServiceScopeFactory? indexScopes = null
             )
         {
             this._noteRepository = noteRepository;
@@ -39,6 +41,7 @@ namespace PikaNoteAPI.Domain
                 dataProtectionProvider.CreateProtector("PikaNote.Attachments.ObjectPath.v1");
             _configuration = configuration;
             _index = index;
+            _indexScopes = indexScopes;
         }
 
         public Task<string?> Add(
@@ -65,6 +68,7 @@ namespace PikaNoteAPI.Domain
             if (!await Metadata.Complete(noteObject.Id, noteObject.BucketId, operation,
                 result.MachineName, noteObject.HumanName, noteObject.Type, cancellationToken))
                 throw new NoteAskException(409, "NOTE_WRITE_PENDING", "The note requires write reconciliation.");
+            await IndexConfirmed(token, noteObject.Id, noteObject.BucketId, operation, n.Content, cancellationToken);
             return noteObject.Id;
         }
 
@@ -110,7 +114,23 @@ namespace PikaNoteAPI.Domain
                 throw new NoteAskException(503, "NOTE_WRITE_UNCONFIRMED", "The note write could not be confirmed.");
             if (!await Metadata.Complete(id, snapshot.Note.BucketId, operation, result.MachineName,
                 n.Name, note.Type, cancellationToken)) throw Conflict();
+            await IndexConfirmed(token, id, snapshot.Note.BucketId, operation, n.Content, cancellationToken);
             return true;
+        }
+
+        // Derived index failure cannot change a confirmed authoritative write into a failure.
+        // No detached job or retained user credential.
+        private async Task IndexConfirmed(string token, string id, string bucket, string revision,
+            string content, CancellationToken cancellationToken)
+        {
+            if (_indexScopes == null || !bool.TryParse(_configuration["NoteAsk:IndexEnabled"], out var enabled) || !enabled) return;
+            try
+            {
+                using var scope = _indexScopes.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<NoteAskIndexCoordinator>()
+                    .IndexConfirmedMutation(token, id, bucket, revision, content, cancellationToken);
+            }
+            catch (Exception) { /* Authoritative write already completed; lazy backfill remains available. */ }
         }
 
         private INoteAskMetadata Metadata => _noteRepository as INoteAskMetadata

@@ -35,24 +35,50 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
             retrieval.CancelAfter(TimeSpan.FromSeconds(options.Value.RetrievalSeconds));
             try
             {
-                var coverage = await coordinator.Refresh(token, bucketId, retrieval.Token);
-                complete = coverage.Complete;
-                scope = coverage.Scope;
-                var ranked = await index.Search(bucketId, string.Join(' ', terms), terms, 16, retrieval.Token);
-                foreach (var item in ranked)
+                // Authorization and explicit unencrypted status precede every index lookup.
+                using (NoteAskDiagnostics.Measure("authorization"))
+                    await core.Authorize(token, bucketId, retrieval.Token);
+                bool? encrypted;
+                using (NoteAskDiagnostics.Measure("encryption"))
+                    encrypted = await core.Encryption(token, bucketId, retrieval.Token);
+                if (encrypted != false)
                 {
-                    if (item.BucketId != bucketId || item.Title.Length > 160 || item.Text.Length > 1200)
-                        throw new NoteAskException(502, "NOTE_ASK_INVALID_INDEX", "The index returned invalid evidence.");
-                    if (candidates.Any(candidate => candidate.NoteId == item.NoteId)) continue;
-                    if (!Relevant(item, terms)) continue;
-                    if (!await coordinator.Verify(token, item, retrieval.Token))
+                    await index.Purge(bucketId, retrieval.Token);
+                    return new("uncertain", NoteAskAnswerRules.Uncertain(language), [], false, traceId);
+                }
+                using (NoteAskDiagnostics.Measure("schema"))
+                    await index.CheckSchema(retrieval.Token);
+                await FindCandidates();
+                if (candidates.Count == 0)
+                {
+                    // A miss is not proof of absence. Refresh authorized legacy/missing data
+                    // and search again before considering a definitive no-match.
+                    var coverage = await coordinator.Refresh(token, bucketId, retrieval.Token);
+                    complete = coverage.Complete;
+                    scope = coverage.Scope;
+                    await FindCandidates();
+                }
+
+                async Task FindCandidates()
+                {
+                    IReadOnlyList<NoteAskCandidate> ranked;
+                    using (NoteAskDiagnostics.Measure("search"))
+                        ranked = await index.Search(bucketId, string.Join(' ', terms), terms, 16, retrieval.Token);
+                    foreach (var item in ranked)
                     {
-                        complete = false;
-                        await index.Invalidate(bucketId, item.NoteId, retrieval.Token);
-                        continue;
+                        if (item.BucketId != bucketId || item.Title.Length > 160 || item.Text.Length > 1200)
+                            throw new NoteAskException(502, "NOTE_ASK_INVALID_INDEX", "The index returned invalid evidence.");
+                        if (candidates.Any(candidate => candidate.NoteId == item.NoteId)) continue;
+                        if (!Relevant(item, terms)) continue;
+                        if (!await coordinator.Verify(token, item, retrieval.Token))
+                        {
+                            complete = false;
+                            await index.Invalidate(bucketId, item.NoteId, retrieval.Token);
+                            continue;
+                        }
+                        candidates.Add(item);
+                        if (candidates.Count == 4) break;
                     }
-                    candidates.Add(item);
-                    if (candidates.Count == 4) break;
                 }
             }
             catch (OperationCanceledException) when (!total.IsCancellationRequested)
@@ -130,7 +156,9 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
             }
             if (bounded.Count == 0)
                 return new("uncertain", NoteAskAnswerRules.Uncertain(language), [], complete, traceId);
-            var result = await inference.Answer(question, bounded, total.Token);
+            GroundedAnswer result;
+            using (NoteAskDiagnostics.Measure("inference"))
+                result = await inference.Answer(question, bounded, total.Token);
             answer = result.Answer;
             status = result.Status;
             sourceIds = result.SourceIds;
@@ -148,9 +176,9 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
                 await index.Invalidate(bucketId, candidate.NoteId, total.Token);
                 return new("uncertain", NoteAskAnswerRules.Uncertain(language), [], false, traceId);
             }
-            if (complete && scope != null)
-                complete = await coordinator.VerifyCoverage(token, bucketId, scope, total.Token);
         }
+        if (complete && scope != null)
+            complete = await coordinator.VerifyCoverage(token, bucketId, scope, total.Token);
         var titles = evidence.Where(item => sourceIds.Contains(item.Source)).Select(item => item.Title)
             .Distinct(StringComparer.Ordinal).Take(4).Select(title => new NoteAskSource(title)).ToList();
         return new(status, answer, titles, complete, traceId);

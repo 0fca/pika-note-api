@@ -277,7 +277,8 @@ namespace PikaNoteAPI
             services.AddSingleton<INotes>(serviceProvider =>
                 new Notes(serviceProvider.GetRequiredService<INoteRepository>(), new NoteFileRepository(Configuration),
                     serviceProvider.GetRequiredService<IDataProtectionProvider>(), Configuration,
-                    serviceProvider.GetRequiredService<INoteAskIndex>()));
+                    serviceProvider.GetRequiredService<INoteAskIndex>(),
+                    serviceProvider.GetRequiredService<IServiceScopeFactory>()));
             services.AddSingleton<IBuckets, Buckets>();
             services.AddSingleton<INoteExportAccess>(provider => (INoteExportAccess)provider.GetRequiredService<INotes>());
             services.Configure<PdfExportOptions>(Configuration.GetSection("PdfExport"));
