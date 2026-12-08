@@ -53,6 +53,35 @@ public sealed class NoteAskInferenceTests
         Assert.Empty(fixture.Tokens.Invocations);
     }
 
+    [Theory]
+    [InlineData("ASCII")]
+    [InlineData("Zażółć gęślą jaźń")]
+    [InlineData("Quote \" and backslash \\")]
+    [InlineData("😀")]
+    public void SerializedBudgetIncludesAllWireOverhead(string text)
+    {
+        NoteAskEvidence[] evidence = [new("S1", "Title", text), new("S2", "Second", text)];
+        var exact = NoteAskEvidenceBudget.SerializedBytes(evidence);
+        var selected = NoteAskEvidenceBudget.Select(evidence, exact, _ => true);
+        Assert.Equal(evidence, selected.ToArray());
+        var clipped = NoteAskEvidenceBudget.Select(evidence, exact - 1, _ => true);
+        Assert.True(NoteAskEvidenceBudget.SerializedBytes(clipped) <= exact - 1);
+        using var json = System.Text.Json.JsonDocument.Parse(NoteAskEvidenceBudget.SerializeRequest("q", selected));
+        Assert.Equal(exact, Encoding.UTF8.GetByteCount(json.RootElement.GetProperty("evidence").GetRawText()));
+    }
+
+    [Fact]
+    public void ClippingPreservesRelevantSuffixAndScalarBoundaries()
+    {
+        var text = string.Concat(Enumerable.Repeat("😀", 200)) + " WireGuard";
+        var selected = NoteAskEvidenceBudget.Select([new("S1", "Title", text)], 150,
+            item => item.Text.Contains("WireGuard"));
+        Assert.Single(selected);
+        Assert.EndsWith("WireGuard", selected[0].Text);
+        Assert.True(NoteAskEvidenceBudget.SerializedBytes(selected) <= 150);
+        Assert.DoesNotContain("\uFFFD", selected[0].Text);
+    }
+
     [Fact]
     public async Task InferenceDeadlineCancelsTransportAndReleasesCapacity()
     {

@@ -15,7 +15,8 @@ public sealed class NoteAskOptions
     public int TotalSeconds { get; set; } = 45;
     public int RetrievalSeconds { get; set; } = 15;
     public int MutationIndexSeconds { get; set; } = 3;
-    public int InferenceSeconds { get; set; } = 10;
+    public int InferenceSeconds { get; set; } = 20;
+    public int MaximumEvidenceBytes { get; set; } = 1500;
     public string? PostgresConnectionString { get; set; }
     public string? ChatBaseUrl { get; set; }
     public string? ChatClientId { get; set; }
@@ -31,7 +32,8 @@ public sealed class NoteAskOptions
             || ReadCapacity is < 1 or > 4 || InferenceCapacity is < 1 or > 2
             || TotalSeconds is < 1 or > 60 || RetrievalSeconds is < 1 or > 30
             || MutationIndexSeconds is < 1 or > 5 || RetrievalSeconds > TotalSeconds
-            || InferenceSeconds is < 1 or > 10 || string.IsNullOrWhiteSpace(PostgresConnectionString))
+            || InferenceSeconds is < 1 or > 35 || InferenceSeconds > TotalSeconds
+            || MaximumEvidenceBytes is < 256 or > 6000 || string.IsNullOrWhiteSpace(PostgresConnectionString))
             throw new InvalidOperationException("Invalid NoteAsk bounds or PostgreSQL configuration.");
     }
 }

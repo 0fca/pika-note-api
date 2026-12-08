@@ -171,7 +171,7 @@ credentials and do not prevent normal API startup/editing.
 | `TotalSeconds` | 45; 1-60, includes HTTP auth and final verification |
 | `RetrievalSeconds` | 15; 1-30, no greater than total; final security checks share total budget |
 | `MutationIndexSeconds` | 3; 1-5, best-effort write-through after confirmed mutation |
-| `InferenceSeconds` | 10; 1-10 |
+| `InferenceSeconds` | 20; 1-35, no greater than total |
 | `ChatBaseUrl` | fixed HTTPS origin; required for synthesis |
 | `ChatIssuer` | trusted HTTPS Keycloak issuer for dedicated client registration |
 | `ChatClientId`, `ChatClientSecret` | dedicated confidential service identity |
@@ -220,3 +220,7 @@ The suite applies and exercises its schema there, including rollback,
 concurrency, constraints and GIN EXPLAIN. Local synthetic checks do not prove
 live Keycloak, Cosmos CAS, remote Core storage, Chat deployment or UI/PMR
 end-to-end acceptance; those remain explicit rollout gates.
+
+## Coordinated grounded inference budget
+
+`NoteAsk__MaximumEvidenceBytes` defaults to 1500, bounds 256–6000, and must match `GroundedInference__MaximumEvidenceBytes`. Selection and transport validation use the exact UTF-8 JSON evidence array with System.Text.Json Web defaults, including escaped characters, IDs and structure. Selection clips only at Unicode scalar boundaries and skips irrelevant truncated passages. Chat independently validates the complete prompt against its configured context; very long escaped questions may still exceed it. Use a longer Note API inference deadline than Chat (defaults 20s and 18s). Upstream status, fixed allowlisted error code, evidence byte count, passage count, elapsed time and activity trace ID are logged without content or credentials. W3C activity correlation depends on deployed instrumentation/propagation.

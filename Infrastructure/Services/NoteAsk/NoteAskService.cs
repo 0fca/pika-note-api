@@ -144,16 +144,9 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
                 await index.Purge(bucketId, total.Token);
                 return new("uncertain", NoteAskAnswerRules.Uncertain(language), [], false, traceId);
             }
-            // Select explicit passages within a conservative 1500-byte evidence budget.
-            var remaining = 1500;
-            var bounded = new List<NoteAskEvidence>();
-            foreach (var item in evidence)
-            {
-                var text = ClipUtf8(item.Text, remaining - Encoding.UTF8.GetByteCount(item.Title));
-                if (text.Length == 0 || !terms.Any(term => Matches(item.Title + "\n" + text, term))) continue;
-                bounded.Add(item with { Text = text });
-                remaining -= Encoding.UTF8.GetByteCount(text) + Encoding.UTF8.GetByteCount(item.Title);
-            }
+            // Budget the exact JSON representation, including escaping, IDs and array overhead.
+            var bounded = NoteAskEvidenceBudget.Select(evidence, options.Value.MaximumEvidenceBytes,
+                item => terms.Any(term => Matches(item.Title + "\n" + item.Text, term)));
             if (bounded.Count == 0)
                 return new("uncertain", NoteAskAnswerRules.Uncertain(language), [], complete, traceId);
             GroundedAnswer result;
@@ -200,15 +193,4 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
         return sentence[..length] + "...";
     }
 
-    private static string ClipUtf8(string text, int maximum)
-    {
-        var result = new StringBuilder();
-        foreach (var rune in text.EnumerateRunes())
-        {
-            if (rune.Utf8SequenceLength > maximum) break;
-            result.Append(rune.ToString());
-            maximum -= rune.Utf8SequenceLength;
-        }
-        return result.ToString();
-    }
 }
