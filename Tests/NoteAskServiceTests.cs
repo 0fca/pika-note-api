@@ -27,6 +27,63 @@ public sealed class NoteAskServiceTests
         Assert.Empty(fixture.Inference.Invocations);
     }
 
+    [Theory]
+    [InlineData("Database", "en")]
+    [InlineData("Recovery", "en")]
+    [InlineData("Database recovery", "en")]
+    [InlineData("Find my notes about database", "en")]
+    [InlineData("Czy mam notatkę o Database?", "pl")]
+    public async Task VerifiedTitleDiscoveryDoesNotCallInference(string question, string language)
+    {
+        using var fixture = new NoteAskFixture();
+        fixture.Add("Database recovery", "<p>Daily backups are retained for 14 days.</p>");
+        var result = await fixture.Ask(question, language);
+        Assert.Equal("found", result.Status);
+        Assert.Equal("Database recovery", Assert.Single(result.Sources).Title);
+        Assert.Empty(fixture.Inference.Invocations);
+    }
+
+    [Fact]
+    public async Task ExactTitleOutranksPartialTitleAndBodyMatches()
+    {
+        using var fixture = new NoteAskFixture();
+        fixture.Add("Database recovery", "<p>Backups are retained for 14 days.</p>");
+        fixture.Add("Database", "<p>Database overview.</p>");
+        var result = await fixture.Ask("Database");
+        Assert.Equal("Database", Assert.Single(result.Sources).Title);
+        Assert.Empty(fixture.Inference.Invocations);
+    }
+
+    [Theory]
+    [InlineData("How are database backups retained?")]
+    [InlineData("Summarize database recovery")]
+    [InlineData("Backups")]
+    public async Task AnalyticalAndAmbiguousBodyQueriesStillCallInference(string question)
+    {
+        using var fixture = new NoteAskFixture();
+        fixture.Add("Database recovery", "<p>Database backups are retained for 14 days.</p>");
+        fixture.Inference.Setup(value => value.Answer(question, It.IsAny<IReadOnlyList<NoteAskEvidence>>(),
+            It.IsAny<CancellationToken>())).ReturnsAsync(new GroundedAnswer("found", "Backups are retained for 14 days.", ["S1"]));
+        var result = await fixture.Ask(question);
+        Assert.Equal("found", result.Status);
+        fixture.Inference.Verify(value => value.Answer(question, It.IsAny<IReadOnlyList<NoteAskEvidence>>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task TitleDiscoveryCannotBypassCanonicalVerification()
+    {
+        using var fixture = new NoteAskFixture();
+        var note = fixture.Add("Database recovery", "<p>Daily backups.</p>");
+        Assert.Equal("found", (await fixture.Ask("Database")).Status);
+        fixture.Core.Setup(value => value.Content("user", fixture.Bucket, note.Note.MachineName, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new NoteAskException(404, "missing", "Missing."));
+        var result = await fixture.Ask("Database");
+        Assert.NotEqual("found", result.Status);
+        Assert.Empty(result.Sources);
+        Assert.Empty(fixture.Inference.Invocations);
+    }
+
     [Fact]
     public async Task WarmMatchUsesExistingEvidenceWithoutFullRefresh()
     {

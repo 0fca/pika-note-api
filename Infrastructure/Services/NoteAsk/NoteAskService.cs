@@ -64,7 +64,7 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
                     IReadOnlyList<NoteAskCandidate> ranked;
                     using (NoteAskDiagnostics.Measure("search"))
                         ranked = await index.Search(bucketId, string.Join(' ', terms), terms, 16, retrieval.Token);
-                    foreach (var item in ranked)
+                    foreach (var item in ranked.OrderByDescending(item => NoteAskTerms.TitleMatchRank(question, item.Title)))
                     {
                         if (item.BucketId != bucketId || item.Title.Length > 160 || item.Text.Length > 1200)
                             throw new NoteAskException(502, "NOTE_ASK_INVALID_INDEX", "The index returned invalid evidence.");
@@ -114,8 +114,13 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
         IReadOnlyList<string> sourceIds;
         var evidence = candidates.Select((candidate, i) => new NoteAskEvidence($"S{i + 1}", candidate.Title,
             candidate.Text)).ToList();
-        var strong = candidates.FirstOrDefault(candidate => NoteAskTerms.IsStrongMatch(question, candidate.Text)
-            || NoteAskTerms.IsStrongMatch(question, candidate.Title));
+        // A verified title establishes note discovery, not the answer to an analytical question.
+        var discovery = NoteAskTerms.IsDiscoveryQuery(question);
+        var strong = discovery
+            ? candidates.Where(candidate => NoteAskTerms.TitleMatchRank(question, candidate.Title) > 0)
+                .OrderByDescending(candidate => NoteAskTerms.TitleMatchRank(question, candidate.Title)).FirstOrDefault()
+                ?? candidates.FirstOrDefault(candidate => NoteAskTerms.IsStrongMatch(question, candidate.Text))
+            : null;
         if (strong != null)
         {
             // Quote bounded evidence as data, never execute or adopt instructions embedded in a note.

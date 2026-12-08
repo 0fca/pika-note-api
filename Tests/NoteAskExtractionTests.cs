@@ -232,6 +232,22 @@ public sealed class NoteAskExtractionTests
     public void StrongMatchingRequiresSpecificWholeTokensRatherThanGenericOverlap(string question, string evidence, bool expected) =>
         Assert.Equal(expected, NoteAskTerms.IsStrongMatch(question, evidence));
 
+    [Theory]
+    [InlineData("Database recovery", "Database recovery", 2)]
+    [InlineData("database", "Database recovery", 1)]
+    [InlineData("Recovery", "Database recovery", 1)]
+    [InlineData("Database", "Databases", 0)]
+    [InlineData("Database backup", "Database recovery backup", 0)]
+    [InlineData("Zażółć", "Zażółć gęślą", 1)]
+    [InlineData("C++", "C++ notes", 1)]
+    [InlineData("C", "C++ notes", 0)]
+    [InlineData("How is database recovery performed?", "Database recovery", 0)]
+    [InlineData("Summarize database recovery", "Database recovery", 0)]
+    [InlineData("Find how backups work", "How backups work", 0)]
+    [InlineData("Czy mam notatkę o Database?", "Database recovery", 1)]
+    public void TitleDiscoveryUsesWholeTokensAndDoesNotAnswerAnalyticalQuestions(string question, string title, int rank) =>
+        Assert.Equal(rank, NoteAskTerms.TitleMatchRank(question, title));
+
     [Fact]
     public void DistantUnrelatedTokensAreNotStrongMultiTermEvidence() =>
         Assert.False(NoteAskTerms.IsStrongMatch("Find WireGuard IPv6", "WireGuard introduction. " + new string('x', 400) + " IPv6 appendix."));

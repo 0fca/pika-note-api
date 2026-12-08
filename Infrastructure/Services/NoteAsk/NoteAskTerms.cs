@@ -42,6 +42,47 @@ public static class NoteAskTerms
             .Distinct(StringComparer.Ordinal).ToArray();
     }
 
+    // Note discovery is distinct from asking the model to explain or synthesize facts.
+    private static readonly Regex DiscoveryPrefix = new(
+        @"^(?:(?:please\s+)?(?:find|show)(?:\s+me)?(?:\s+(?:my|the|any|a))?(?:\s+(?:notes?|documents?)(?:\s+about)?)?|(?:is|are)\s+there\s+(?:any\s+)?(?:notes?|documents?)\s+about|do\s+i\s+have\s+(?:any\s+)?(?:notes?|documents?)\s+about|any\s+(?:information|notes?)\s+about|anything\s+about|(?:proszę\s+)?(?:znajdź|pokaż)(?:\s+(?:mi|moje))?(?:\s+notat(?:kę|ki)(?:\s+o)?)?|czy\s+(?:mam|jest|są)\s+notat(?:kę|ka|ki)\s+o)\s+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
+
+    private static readonly Regex AnalyticalPrefix = new(
+        @"^(?:(?:please|proszę)\s+)?(?:what|which|where|when|how|why|who|explain|describe|compare|summarize|summarise|analyse|analyze|calculate|list|tell|can|could|would|should|does|do|did|is|are|has|have|give|i\s+(?:need|want)|co|jak|jaki|jaka|jakie|gdzie|kiedy|dlaczego|kto|czy|wyjaśnij|opisz|porównaj|podsumuj|przeanalizuj|oblicz|wymień|powiedz|potrzebuję)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
+
+    private static string? DiscoveryTopic(string question)
+    {
+        if (string.IsNullOrWhiteSpace(question)) return null;
+        var normalized = question.Normalize(NormalizationForm.FormC).Trim().ToLowerInvariant();
+        var prefix = DiscoveryPrefix.Match(normalized);
+        if (prefix.Success)
+        {
+            var topic = normalized[prefix.Length..].Trim().TrimEnd('?').Trim();
+            return topic.Length != 0 && !AnalyticalPrefix.IsMatch(topic) && !topic.Contains('?') ? topic : null;
+        }
+        // Bare search terms are discovery; unrecognized questions are left to inference.
+        return !normalized.Contains('?') && !AnalyticalPrefix.IsMatch(normalized) ? normalized : null;
+    }
+
+    public static bool IsDiscoveryQuery(string question) => DiscoveryTopic(question) != null;
+
+    // 2 = exact title tokens, 1 = contiguous whole title tokens, 0 = no title match.
+    // Do not remove boilerplate from title matching: "backup" is not "backup retention".
+    public static int TitleMatchRank(string question, string title)
+    {
+        var topic = DiscoveryTopic(question);
+        if (topic == null || string.IsNullOrWhiteSpace(title)) return 0;
+        var query = Tokens.Matches(topic).Select(match => match.Value).ToArray();
+        var name = Tokens.Matches(title.Normalize(NormalizationForm.FormC).ToLowerInvariant())
+            .Select(match => match.Value).ToArray();
+        if (query.Length == 0 || query.Length > name.Length) return 0;
+        if (query.SequenceEqual(name, StringComparer.Ordinal)) return 2;
+        for (var start = 0; start <= name.Length - query.Length; start++)
+            if (query.SequenceEqual(name.Skip(start).Take(query.Length), StringComparer.Ordinal)) return 1;
+        return 0;
+    }
+
     // Pass body evidence, not title + body: this lexical check cannot distinguish them.
     // Every query key must occur nearby; generic vocabulary alone proves nothing.
     public static bool IsStrongMatch(string question, string evidence)

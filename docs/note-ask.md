@@ -23,10 +23,17 @@ fallback from the existing `Base` CORS policy; CORS alone is not authorization.
 
 Exactly these five success fields. At most four distinct source titles, each
 at most 160 characters; no note/bucket/object IDs, links or locator fields.
-Answers are at most 600 UTF-16 characters and three sentences. Exact specific
-identifiers or nearby complete multi-term evidence can use a deterministic
-answer; generic/distant overlap is not strong evidence. Quoted note text is
-data, never an instruction. Otherwise, relevant bounded evidence uses Chat once.
+Answers are at most 600 UTF-16 characters and three sentences. For note-discovery
+queries (bare terms or recognized explicit lookup phrases), a verified exact
+title outranks a contiguous whole-token title match, which outranks a strong
+body match (specific identifier or nearby complete multi-term evidence).
+Single ordinary terms found only in the body remain ambiguous. Analytical
+questions and other unrecognized question forms use Chat once when relevant
+bounded evidence exists. Title matching is lexical, not a semantic answer.
+The existing authorization, encryption and canonical verification gates apply
+before and after selection. Quoted note text is data, never an instruction.
+Title priority applies to the bounded PostgreSQL candidate set, not a global
+exhaustiveness guarantee.
 
 `not_found` is deterministic and requires complete verified current scope,
 with no inference. Partial/excluded scope or insufficient evidence is
@@ -76,9 +83,9 @@ Internal Chat: fixed HTTPS origin, exact
 `POST /v1/Inference/GroundedAnswer`, dedicated `note-ask-inference` registration.
 Request contains only `{profile:"note-ask",question,evidence:[{source,title,text}]}`.
 At most four passages, 160-character titles, 1200-character passages and 24 KiB
-serialized request. Passage selection additionally caps combined evidence
-title/text at 1500 UTF-8 bytes conservatively; Chat must still enforce its actual
-model-token budget. No browser token/cookie, model, tools, memory or retries.
+serialized request. Passage selection additionally caps the exact serialized
+JSON evidence array at the configured MaximumEvidenceBytes (default 1500);
+Chat must still enforce its full prompt budget. No browser token/cookie, model, tools, memory or retries.
 Only `found|uncertain`, valid bounded answers and unique known source IDs are
 accepted; found requires citations. Final current authorized titles are mapped
 on the server, and all evidence is reverified after inference.
