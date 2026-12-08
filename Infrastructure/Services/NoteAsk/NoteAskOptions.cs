@@ -6,6 +6,14 @@ public sealed class NoteAskOptions
 {
     public bool Enabled { get; set; }
     public bool IndexEnabled { get; set; }
+    public bool IndexOnCreate { get; set; } = true;
+    public bool IndexOnUpdate { get; set; } = true;
+    public bool IndexOnRead { get; set; } = true;
+    public bool AutoBackfillEnabled { get; set; } = true;
+    public int AutoBackfillBatchSize { get; set; } = 16;
+    public int AutoBackfillConcurrency { get; set; } = 1;
+    public int AutoBackfillBatchTimeoutSeconds { get; set; } = 15;
+    public int AutoBackfillCooldownSeconds { get; set; } = 60;
     public int MaximumContentBytes { get; set; } = 1024 * 1024;
     public int RefreshBatchSize { get; set; } = 16;
     public int MaximumScanPages { get; set; } = 128;
@@ -33,6 +41,8 @@ public sealed class NoteAskOptions
             || TotalSeconds is < 1 or > 60 || RetrievalSeconds is < 1 or > 30
             || MutationIndexSeconds is < 1 or > 5 || RetrievalSeconds > TotalSeconds
             || InferenceSeconds is < 1 or > 35 || InferenceSeconds > TotalSeconds
+            || AutoBackfillBatchSize is < 1 or > 32 || AutoBackfillConcurrency is < 1 or > 2
+            || AutoBackfillBatchTimeoutSeconds is < 1 or > 30 || AutoBackfillCooldownSeconds is < 5 or > 3600
             || MaximumEvidenceBytes is < 256 or > 6000 || string.IsNullOrWhiteSpace(PostgresConnectionString))
             throw new InvalidOperationException("Invalid NoteAsk bounds or PostgreSQL configuration.");
     }

@@ -68,3 +68,7 @@ Truthful incomplete/uncertain results and manual recovery of ambiguous writes
 are preferred to stale evidence or unsafe automatic fence clearance. Read
 budgets and extra final verification trade throughput for confidentiality and
 freshness. Measure target-environment latency before adjusting any limits.
+
+## Automatic historical indexing amendment
+
+Authorized bucket synchronization and ordinary note reads now supplement mutation and Ask indexing. No detached jobs or persisted credentials; shared cursor sweeps are serialized with a separate nonblocking PostgreSQL advisory lease. Legacy adoption can activate in the same pass after conditional adoption and canonical reread. A saved cursor or maintenance completion still does not establish query-local exhaustive coverage. The administrative endpoint and Pika Core console integration are deferred; design must preserve explicit bucket authorization and auditability.

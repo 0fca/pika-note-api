@@ -68,7 +68,8 @@ namespace PikaNoteAPI.Domain
             if (!await Metadata.Complete(noteObject.Id, noteObject.BucketId, operation,
                 result.MachineName, noteObject.HumanName, noteObject.Type, cancellationToken))
                 throw new NoteAskException(409, "NOTE_WRITE_PENDING", "The note requires write reconciliation.");
-            await IndexConfirmed(token, noteObject.Id, noteObject.BucketId, operation, n.Content, cancellationToken);
+            if (_configuration.GetValue<bool>("NoteAsk:IndexOnCreate", true))
+                await IndexConfirmed(token, noteObject.Id, noteObject.BucketId, operation, n.Content, cancellationToken);
             return noteObject.Id;
         }
 
@@ -114,7 +115,8 @@ namespace PikaNoteAPI.Domain
                 throw new NoteAskException(503, "NOTE_WRITE_UNCONFIRMED", "The note write could not be confirmed.");
             if (!await Metadata.Complete(id, snapshot.Note.BucketId, operation, result.MachineName,
                 n.Name, note.Type, cancellationToken)) throw Conflict();
-            await IndexConfirmed(token, id, snapshot.Note.BucketId, operation, n.Content, cancellationToken);
+            if (_configuration.GetValue<bool>("NoteAsk:IndexOnUpdate", true))
+                await IndexConfirmed(token, id, snapshot.Note.BucketId, operation, n.Content, cancellationToken);
             return true;
         }
 

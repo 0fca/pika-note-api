@@ -20,8 +20,8 @@ public sealed class NoteAskErrors(RequestDelegate next)
 
     public async Task InvokeAsync(HttpContext context, IOptions<NoteAskOptions> options, ILogger<NoteAskErrors> logger)
     {
-        if (context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()?.ControllerTypeInfo.AsType()
-            != typeof(NoteAskController))
+        var controller = context.GetEndpoint()?.Metadata.GetMetadata<ControllerActionDescriptor>()?.ControllerTypeInfo.AsType();
+        if (controller != typeof(NoteAskController) && controller != typeof(NoteIndexSyncController))
         {
             await next(context);
             return;
@@ -29,7 +29,8 @@ public sealed class NoteAskErrors(RequestDelegate next)
         context.Response.Headers.CacheControl = "no-store";
         var original = context.RequestAborted;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(original);
-        deadline.CancelAfter(TimeSpan.FromSeconds(options.Value.TotalSeconds));
+        deadline.CancelAfter(TimeSpan.FromSeconds(controller == typeof(NoteIndexSyncController)
+            ? options.Value.AutoBackfillBatchTimeoutSeconds : options.Value.TotalSeconds));
         context.RequestAborted = deadline.Token;
         var started = Stopwatch.GetTimestamp();
         try

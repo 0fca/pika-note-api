@@ -10,8 +10,65 @@ using PikaNoteAPI.Domain.Contract;
 
 namespace PikaNoteAPI.Infrastructure.Adapters.Database.NoteAsk;
 
-public sealed class PostgresNoteAskIndex(NpgsqlDataSource dataSource) : INoteAskIndex
+public sealed class PostgresNoteAskIndex(NpgsqlDataSource dataSource) : INoteAskIndex, INoteAskSweepIndex
 {
+    public async Task<IAsyncDisposable?> TryAcquireSweep(Guid bucketId, CancellationToken ct)
+    {
+        RequireBucket(bucketId);
+        var connection = await dataSource.OpenConnectionAsync(ct);
+        NpgsqlTransaction? transaction = null;
+        try
+        {
+            transaction = await connection.BeginTransactionAsync(ct);
+            // Separate lock namespace from document mutation locks. All refresh callers
+            // share this lease; no session-level locks survive connection pooling.
+            await using var command = Command(
+                "SELECT pg_try_advisory_xact_lock(hashtextextended(@bucket::text, 610017002))",
+                connection, transaction, bucketId);
+            if ((bool)(await command.ExecuteScalarAsync(ct))!)
+                return new SweepLease(connection, transaction);
+            await transaction.DisposeAsync();
+            await connection.DisposeAsync();
+            return null;
+        }
+        catch
+        {
+            try { if (transaction != null) await transaction.DisposeAsync(); }
+            finally { await connection.DisposeAsync(); }
+            throw;
+        }
+    }
+
+    private sealed class SweepLease(NpgsqlConnection connection, NpgsqlTransaction transaction) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            try { await transaction.DisposeAsync(); }
+            finally { await connection.DisposeAsync(); }
+        }
+    }
+
+    public async Task<bool> IsCurrent(Guid bucketId, Guid noteId, string revision, string etag, string title, CancellationToken ct)
+    {
+        RequireBucket(bucketId);
+        await using var command = dataSource.CreateCommand("""
+            SELECT EXISTS (
+                SELECT 1 FROM note_ask.document d
+                WHERE d.bucket_id = @bucket AND d.note_id = @note
+                    AND d.content_revision = @revision AND d.metadata_etag = @etag AND d.title = @title
+                    AND d.state = 'ready' AND d.index_version = 1 AND d.extraction_complete
+                    AND d.chunk_count = (SELECT count(*) FROM note_ask.chunk c
+                        WHERE c.bucket_id = d.bucket_id AND c.note_id = d.note_id
+                          AND c.content_version = d.content_version))
+            """);
+        command.Parameters.AddWithValue("bucket", bucketId);
+        command.Parameters.AddWithValue("note", noteId);
+        command.Parameters.AddWithValue("revision", revision);
+        command.Parameters.AddWithValue("etag", etag);
+        command.Parameters.AddWithValue("title", title);
+        return (bool)(await command.ExecuteScalarAsync(ct))!;
+    }
+
     public async Task CheckSchema(CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);

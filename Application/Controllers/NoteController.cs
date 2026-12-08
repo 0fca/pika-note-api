@@ -22,14 +22,16 @@ namespace PikaNoteAPI.Application.Controllers
     {
         private readonly INotes _notes;
         private readonly IBuckets _buckets;
+        private readonly NoteAskIndexCoordinator? _indexCoordinator;
 
         public NotesController(
             INotes notes,
-            IBuckets buckets
+            IBuckets buckets, NoteAskIndexCoordinator? indexCoordinator = null
             )
         {
             _notes = notes;
             _buckets = buckets;
+            _indexCoordinator = indexCoordinator;
         }
 
         [HttpGet]
@@ -50,6 +52,8 @@ namespace PikaNoteAPI.Application.Controllers
                 {
                     return NotFound();
                 }
+                if (_indexCoordinator != null)
+                    await _indexCoordinator.IndexOpenedNote(token, id, note.BucketId, HttpContext.RequestAborted);
                 var apiResponse = new ApiResponse
                 {
                     Success = true,

@@ -9,6 +9,7 @@ public sealed class NoteAskCapacity : IDisposable
     public SemaphoreSlim Ask { get; }
     public SemaphoreSlim Readers { get; }
     public SemaphoreSlim Inference { get; }
+    public SemaphoreSlim Backfill { get; }
 
     public NoteAskCapacity(IOptions<NoteAskOptions> options)
     {
@@ -16,6 +17,7 @@ public sealed class NoteAskCapacity : IDisposable
         Ask = new(Math.Clamp(options.Value.AskCapacity, 1, 32));
         Readers = new(Math.Clamp(options.Value.ReadCapacity, 1, 4));
         Inference = new(Math.Clamp(options.Value.InferenceCapacity, 1, 2));
+        Backfill = new(Math.Clamp(options.Value.AutoBackfillConcurrency, 1, 2));
     }
 
     public static IDisposable Enter(SemaphoreSlim gate)
@@ -36,5 +38,6 @@ public sealed class NoteAskCapacity : IDisposable
         Ask.Dispose();
         Readers.Dispose();
         Inference.Dispose();
+        Backfill.Dispose();
     }
 }
