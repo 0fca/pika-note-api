@@ -35,14 +35,7 @@ internal static class NoteAskSheetSanitizer
             foreach (var item in value.EnumerateArray()) RejectUnmappedMaskMetadata(item, depth + 1);
             return;
         }
-        if (value.ValueKind == JsonValueKind.String)
-        {
-            var text = value.GetString()!;
-            if (text.Contains("maskedCells", StringComparison.OrdinalIgnoreCase) ||
-                text.Contains("data-pika-mask", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("Unmapped masking metadata.");
-            return;
-        }
+        if (value.ValueKind == JsonValueKind.String) return;
         if (value.ValueKind != JsonValueKind.Object) return;
         foreach (var property in value.EnumerateObject())
         {
