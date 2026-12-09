@@ -69,6 +69,12 @@ internal static class NoteAskSheetSanitizer
                 current = root.GetString()!;
                 continue;
             }
+            if (root.ValueKind == JsonValueKind.Array)
+            {
+                RequireUniqueKeys(root, 0);
+                RejectUnmappedMaskMetadata(root, 0);
+                break;
+            }
             if (root.ValueKind != JsonValueKind.Object) break;
             RequireUniqueKeys(root, 0);
             RejectUnmappedMaskMetadata(root, 0);
@@ -114,6 +120,15 @@ internal static class NoteAskSheetSanitizer
         if (fields.Length > 200 || fields.Distinct(StringComparer.Ordinal).Count() != fields.Length ||
             fields.Any(field => field == null || !Regex.IsMatch(field, "^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.CultureInvariant)))
             throw new ArgumentException("Ambiguous sheet columns.");
+        // The print parser supports legacy label-based fallback. In a masked
+        // envelope that fallback could copy a masked field into another column.
+        // Require explicit canonical field keys for every column in every row.
+        foreach (var rawRow in rawRows.EnumerateArray())
+        {
+            if (rawRow.ValueKind != JsonValueKind.Object ||
+                fields.Any(field => !rawRow.TryGetProperty(field!, out _)))
+                throw new ArgumentException("Masked sheet requires canonical field mapping.");
+        }
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var mask in masked.EnumerateObject())
         {
