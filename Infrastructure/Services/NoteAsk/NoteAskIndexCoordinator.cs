@@ -31,7 +31,8 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         BackfillDocuments.Add(1, new KeyValuePair<string, object?>("outcome", outcome));
 
     private async Task<bool> Current(Guid bucketId, NoteAskSnapshot snapshot, CancellationToken ct) =>
-        index is INoteAskSweepIndex sweep && snapshot.Note.ContentMutationState == "ready"
+        index is INoteAskSweepIndex sweep && snapshot.Note.IndexingEnabled != false
+        && snapshot.Note.ContentMutationState == "ready"
         && Guid.TryParse(snapshot.Note.Id, out var noteId) && noteId != Guid.Empty
         && Guid.TryParse(snapshot.Note.BucketId, out var actualBucket) && actualBucket == bucketId
         && !string.IsNullOrEmpty(snapshot.Note.ContentRevision) && !string.IsNullOrEmpty(snapshot.ETag)
@@ -50,7 +51,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         {
             var ct = deadline.Token;
             await core.Authorize(token, bucketId, ct);
-            if (await core.Encryption(token, bucketId, ct) != false)
+            if (await core.Encryption(token, bucketId, ct) is null)
             {
                 await index.Purge(bucketId, ct);
                 return;
@@ -89,7 +90,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         if (!capacity.Backfill.Wait(0)) return Result("busy", true);
         try
         {
-            if (await core.Encryption(token, bucketId, ct) != false)
+            if (await core.Encryption(token, bucketId, ct) is null)
             {
                 await index.Purge(bucketId, ct);
                 return Result("excluded", false);
@@ -114,7 +115,12 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
                         !Guid.TryParse(snapshot.Note.Id, out var noteId) || noteId == Guid.Empty)
                         throw new NoteAskException(502, "NOTE_ASK_INVALID_METADATA", "Note metadata is invalid.");
                     inspected++;
-                    if (await Current(bucketId, snapshot, ct)) { current++; Count("current"); }
+                    if (snapshot.Note.IndexingEnabled == false)
+                    {
+                        await index.Invalidate(bucketId, noteId, ct);
+                        excluded++; Count("excluded");
+                    }
+                    else if (await Current(bucketId, snapshot, ct)) { current++; Count("current"); }
                     else
                     {
                         try
@@ -133,7 +139,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
                 await index.SaveProgress(bucketId, new(cursor, inspected, excluded, failed), ct);
             } while (cursor != null && inspected < settings.AutoBackfillBatchSize && pages < settings.MaximumScanPages);
             await core.Authorize(token, bucketId, ct);
-            if (await core.Encryption(token, bucketId, ct) != false)
+            if (await core.Encryption(token, bucketId, ct) is null)
             {
                 await index.Purge(bucketId, ct);
                 return Result("excluded", false);
@@ -159,13 +165,13 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         try
         {
             await core.Authorize(token, bucketId, ct);
-            if (await core.Encryption(token, bucketId, ct) != false)
+            if (await core.Encryption(token, bucketId, ct) is null)
             {
                 await index.Purge(bucketId, ct);
                 return;
             }
             var snapshot = await metadata.Read(id, ct);
-            if (snapshot == null || snapshot.Note.ContentMutationState != "ready"
+            if (snapshot == null || snapshot.Note.IndexingEnabled == false || snapshot.Note.ContentMutationState != "ready"
                 || snapshot.Note.ContentRevision != revision || snapshot.Note.Id != id
                 || !Guid.TryParse(snapshot.Note.BucketId, out var actualBucket) || actualBucket != bucketId
                 || string.IsNullOrEmpty(snapshot.ETag) || string.IsNullOrEmpty(snapshot.Note.MachineName)
@@ -174,7 +180,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
             if (!extraction.Complete || extraction.Chunks.Count == 0) return;
             // Recheck the revision and encryption immediately before publishing.
             await core.Authorize(token, bucketId, ct);
-            if (await core.Encryption(token, bucketId, ct) != false)
+            if (await core.Encryption(token, bucketId, ct) is null)
             {
                 await index.Purge(bucketId, ct);
                 return;
@@ -198,7 +204,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         using var timing = NoteAskDiagnostics.Measure("refresh");
         await core.Authorize(token, bucketId, cancellationToken);
         var encrypted = await core.Encryption(token, bucketId, cancellationToken);
-        if (encrypted != false)
+        if (encrypted is null)
         {
             await index.Purge(bucketId, cancellationToken);
             return new(false, 0, 1, 0);
@@ -264,7 +270,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
                 && page.Notes.All(current => snapshots.Any(previous => Same(previous, current)));
         }
         await core.Authorize(token, bucketId, cancellationToken);
-        if (await core.Encryption(token, bucketId, cancellationToken) != false)
+        if (await core.Encryption(token, bucketId, cancellationToken) is null)
         {
             await index.Purge(bucketId, cancellationToken);
             complete = false;
@@ -277,7 +283,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         if (!Guid.TryParse(snapshot.Note.Id, out var noteId) || noteId == Guid.Empty
             || !Guid.TryParse(snapshot.Note.BucketId, out var noteBucket) || noteBucket != bucketId)
             throw new NoteAskException(502, "NOTE_ASK_INVALID_METADATA", "Note metadata is invalid.");
-        if (snapshot.Note.ContentMutationState is not (null or "ready"))
+        if (snapshot.Note.IndexingEnabled == false || snapshot.Note.ContentMutationState is not (null or "ready"))
         {
             await index.Invalidate(bucketId, noteId, ct);
             return null;
@@ -316,7 +322,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
             if (string.IsNullOrEmpty(after.Note.ContentRevision) || string.IsNullOrEmpty(after.ETag)) return null;
             if (after.Note.HumanName.Length > 160) return null;
             await core.Authorize(token, bucketId, ct);
-            if (await core.Encryption(token, bucketId, ct) != false)
+            if (await core.Encryption(token, bucketId, ct) is null)
             {
                 await index.Purge(bucketId, ct);
                 return null;
@@ -366,6 +372,7 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
     {
         using var timing = NoteAskDiagnostics.Measure("candidate_verify");
         var snapshot = await metadata.Read(candidate.NoteId.ToString("D"), cancellationToken);
+        if (snapshot?.Note.IndexingEnabled == false) return false;
         if (snapshot == null || snapshot.Note.ContentMutationState != "ready"
             || snapshot.Note.ContentRevision != candidate.Revision || snapshot.ETag != candidate.ETag
             || snapshot.Note.HumanName != candidate.Title
@@ -393,5 +400,6 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         && left.Note.ContentRevision == right.Note.ContentRevision
         && left.Note.ContentMutationState == right.Note.ContentMutationState
         && left.Note.MachineName == right.Note.MachineName && left.Note.HumanName == right.Note.HumanName
-        && left.Note.Type == right.Note.Type;
+        && left.Note.Type == right.Note.Type
+        && left.Note.IndexingEnabled == right.Note.IndexingEnabled;
 }

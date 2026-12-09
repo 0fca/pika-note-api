@@ -56,7 +56,7 @@ public sealed class PostgresNoteAskIndex(NpgsqlDataSource dataSource) : INoteAsk
                 SELECT 1 FROM note_ask.document d
                 WHERE d.bucket_id = @bucket AND d.note_id = @note
                     AND d.content_revision = @revision AND d.metadata_etag = @etag AND d.title = @title
-                    AND d.state = 'ready' AND d.index_version = 1 AND d.extraction_complete
+                    AND d.state = 'ready' AND d.index_version = 2 AND d.extraction_complete
                     AND d.chunk_count = (SELECT count(*) FROM note_ask.chunk c
                         WHERE c.bucket_id = d.bucket_id AND c.note_id = d.note_id
                           AND c.content_version = d.content_version))
@@ -74,9 +74,9 @@ public sealed class PostgresNoteAskIndex(NpgsqlDataSource dataSource) : INoteAsk
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         await using var exists = new NpgsqlCommand("SELECT to_regclass('note_ask.schema_version') IS NOT NULL", connection);
         if (!(bool)(await exists.ExecuteScalarAsync(cancellationToken))!)
-            throw new InvalidOperationException("Apply the explicit note_ask version 1 migration before enabling the index.");
+            throw new InvalidOperationException("Apply the explicit note_ask version 2 migration before enabling the index.");
         await using var version = new NpgsqlCommand("""
-            SELECT count(*) = 1 AND coalesce(bool_and(version = 1), false)
+            SELECT count(*) = 1 AND coalesce(bool_and(version = 2), false)
             FROM note_ask.schema_version
             """, connection);
         if (!(bool)(await version.ExecuteScalarAsync(cancellationToken))!)
@@ -122,7 +122,7 @@ public sealed class PostgresNoteAskIndex(NpgsqlDataSource dataSource) : INoteAsk
             INSERT INTO note_ask.document
                 (bucket_id, note_id, content_revision, metadata_etag, content_hash,
                  content_version, title, state, index_version, extraction_complete, chunk_count)
-            VALUES (@bucket, @note, @revision, @etag, @hash, @version, @title, 'staged', 1, false, @count)
+            VALUES (@bucket, @note, @revision, @etag, @hash, @version, @title, 'staged', 2, false, @count)
             """, connection, transaction, document.BucketId))
         {
             insert.Parameters.AddWithValue("note", document.NoteId);
@@ -228,7 +228,7 @@ public sealed class PostgresNoteAskIndex(NpgsqlDataSource dataSource) : INoteAsk
                 )
             ) exact
             WHERE d.bucket_id = @bucket AND c.bucket_id = @bucket
-              AND d.state = 'ready' AND d.extraction_complete AND d.index_version = 1
+              AND d.state = 'ready' AND d.extraction_complete AND d.index_version = 2
               AND d.chunk_count = (SELECT count(*) FROM note_ask.chunk complete
                     WHERE complete.bucket_id = @bucket AND complete.note_id = d.note_id
                       AND complete.content_version = d.content_version)
