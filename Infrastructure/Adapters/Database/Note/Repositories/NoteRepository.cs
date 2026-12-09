@@ -247,13 +247,14 @@ namespace PikaNoteAPI.Adapters.Database.Note.Repositories
         }
 
         public async Task<bool> Complete(string id, string bucketId, string operation, string locator, string title,
-            string type, CancellationToken cancellationToken)
+            string type, bool indexingEnabled, CancellationToken cancellationToken)
         {
             return await Patch(id, new[]
             {
                 PatchOperation.Set("/machineName", locator),
                 PatchOperation.Set("/humanName", title),
                 PatchOperation.Set("/type", type),
+                PatchOperation.Set("/indexingEnabled", indexingEnabled),
                 PatchOperation.Set("/timestamp", DateTime.UtcNow),
                 PatchOperation.Set("/contentMutationState", "ready")
             }, $"FROM c WHERE c.bucketId = {JsonConvert.ToString(bucketId)} " +

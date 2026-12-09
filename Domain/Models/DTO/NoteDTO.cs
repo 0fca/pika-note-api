@@ -22,6 +22,9 @@ public class NoteDTO
    [JsonProperty(PropertyName = "content")]
    public string Content { get; set; }
 
+   [JsonProperty(PropertyName = "indexingEnabled")]
+   public bool IndexingEnabled { get; set; } = true;
+
    [JsonProperty(PropertyName = "type")]
    public string Type { get; set; } = NoteType.Note.ToSerializedValue();
  
@@ -34,7 +37,8 @@ public class NoteDTO
           MachineName = n.MachineName,
           BucketId = n.BucketId,
           Content = content,
-          Type = n.Type
+          Type = n.Type,
+          IndexingEnabled = n.IndexingEnabled != false
       };
       return ndto;
    }

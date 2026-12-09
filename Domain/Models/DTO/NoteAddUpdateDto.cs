@@ -15,6 +15,9 @@ namespace PikaNoteAPI.Domain.Models.DTO
         
         public string Content { get; set; }
 
+        [JsonProperty(PropertyName = "indexingEnabled")]
+        public bool? IndexingEnabled { get; set; }
+
         [JsonProperty(PropertyName = "type")]
         public string? Type { get; set; }
        
@@ -30,6 +33,7 @@ namespace PikaNoteAPI.Domain.Models.DTO
             n.UpdateMachineName("");
             n.UpdateBucketId(this.BucketId);
             n.UpdateType(GetNoteType());
+            n.SetIndexingEnabled(IndexingEnabled ?? true);
             n.GenerateId();
             Regex regex = NoteNameRegex();
             if(!regex.IsMatch(n.HumanName))
