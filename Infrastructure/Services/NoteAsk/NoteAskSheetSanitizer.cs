@@ -10,6 +10,38 @@ namespace PikaNoteAPI.Infrastructure.Services.NoteAsk;
 // Reuse PDF parser's column order; redact by stable persisted row-ID + field.
 internal static class NoteAskSheetSanitizer
 {
+    private static void RejectUnmappedMaskMetadata(JsonElement value, int depth)
+    {
+        if (depth > 32) throw new ArgumentException("Mask metadata nesting is too deep.");
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray()) RejectUnmappedMaskMetadata(item, depth + 1);
+            return;
+        }
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var text = value.GetString()!;
+            if (text.Contains("maskedCells", StringComparison.OrdinalIgnoreCase) ||
+                text.Contains("data-pika-mask", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Unmapped masking metadata.");
+            return;
+        }
+        if (value.ValueKind != JsonValueKind.Object) return;
+        foreach (var property in value.EnumerateObject())
+        {
+            if (property.NameEquals("presentation"))
+            {
+                if (depth != 0) throw new ArgumentException("Nested masking policy.");
+                continue; // Validated and applied from the owning sheet envelope.
+            }
+            if (property.NameEquals("maskedCells") || property.NameEquals("data-pika-mask") ||
+                property.NameEquals("password"))
+                throw new ArgumentException("Unexpected masking metadata.");
+            if (property.NameEquals("content") && depth == 0) continue; // Checked by the unwrap loop.
+            RejectUnmappedMaskMetadata(property.Value, depth + 1);
+        }
+    }
+
     internal static SheetPrintContent Sanitize(string content)
     {
         var parsed = SheetPrintParser.Parse(content);
@@ -28,6 +60,7 @@ internal static class NoteAskSheetSanitizer
                 continue;
             }
             if (root.ValueKind != JsonValueKind.Object) break;
+            RejectUnmappedMaskMetadata(root, 0);
             if (root.TryGetProperty("presentation", out _))
             {
                 if (envelope != null) throw new ArgumentException("Multiple masking envelopes.");

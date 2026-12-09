@@ -35,7 +35,7 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
             retrieval.CancelAfter(TimeSpan.FromSeconds(options.Value.RetrievalSeconds));
             try
             {
-                // Authorization and explicit unencrypted status precede every index lookup.
+                // Authorization and a known bucket encryption state precede every index lookup.
                 using (NoteAskDiagnostics.Measure("authorization"))
                     await core.Authorize(token, bucketId, retrieval.Token);
                 bool? encrypted;
