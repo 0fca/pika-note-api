@@ -58,13 +58,11 @@ public sealed class NoteAskExtractor : INoteAskExtractor
             if (content.Length > maximumBytes || StrictUtf8.GetByteCount(content) > maximumBytes)
                 return Excluded("content_limit");
             var budget = new ScanBudget();
-            ScanContent(content, 0, budget);
             string text;
             if (type == "sheet")
             {
                 // Reuse the editor-compatible data interpretation, never its PDF mask policy.
-                var sheet = SheetPrintParser.Parse(content);
-                if (sheet.Masked) return Excluded("masked");
+                var sheet = NoteAskSheetSanitizer.Sanitize(content);
                 if ((long)(sheet.Rows.Length + 1) * sheet.Headers.Length > MaximumCells)
                     return Excluded("structure_limit");
                 // CSV quoting can hide a password attribute from the outer tokenizer.
@@ -74,7 +72,12 @@ public sealed class NoteAskExtractor : INoteAskExtractor
                 text = string.Join("\n", new[] { string.Join("\t", sheet.Headers) }
                     .Concat(sheet.Rows.Select(row => string.Join("\t", row))));
             }
-            else text = HtmlText(UnwrapHtml(content));
+            else
+            {
+                var html = UnwrapHtml(content);
+                CheckHtml(html, budget);
+                text = HtmlText(html);
+            }
             return new NoteAskExtraction(true, null, Chunk(text.Trim()));
         }
         catch (MaskedContentException) { return Excluded("masked"); }
@@ -82,6 +85,7 @@ public sealed class NoteAskExtractor : INoteAskExtractor
         catch (EncoderFallbackException) { return Excluded("invalid_content"); }
         catch (ArgumentException) { return Excluded("invalid_content"); }
         catch (JsonException) { return Excluded("invalid_content"); }
+        catch (InvalidOperationException) { return Excluded("invalid_content"); }
     }
 
     private static NoteAskExtraction Excluded(string reason) => new(false, reason, Array.Empty<string>());
@@ -166,11 +170,6 @@ public sealed class NoteAskExtractor : INoteAskExtractor
             if (token.Type == HtmlTokenType.EndOfFile) break;
             if (token.Type == HtmlTokenType.StartTag)
             {
-                if (token is HtmlTagToken tag && tag.Attributes.Any(attribute =>
-                        attribute.Name.Equals("data-pika-mask", StringComparison.OrdinalIgnoreCase)
-                        || (attribute.Name.Equals("type", StringComparison.OrdinalIgnoreCase)
-                            && attribute.Value.Trim().Equals("password", StringComparison.OrdinalIgnoreCase))))
-                    throw new MaskedContentException();
                 if (!VoidTags.Contains(token.Name))
                 {
                     open.Add(token.Name);
@@ -226,7 +225,7 @@ public sealed class NoteAskExtractor : INoteAskExtractor
             }
             if (node is not IElement element) return;
             var tag = element.LocalName;
-            if (DroppedTags.Contains(tag) || element.HasAttribute("data-pika-runtime")
+            if (element.HasAttribute("data-pika-mask") || DroppedTags.Contains(tag) || element.HasAttribute("data-pika-runtime")
                 || element.HasAttribute("hidden") || element.GetAttribute("aria-hidden") == "true") return;
             if (tag is "br" or "hr") { Break(); return; }
             var block = BlockTags.Contains(tag);
