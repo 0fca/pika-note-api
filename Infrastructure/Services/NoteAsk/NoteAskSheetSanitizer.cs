@@ -10,6 +10,23 @@ namespace PikaNoteAPI.Infrastructure.Services.NoteAsk;
 // Reuse PDF parser's column order; redact by stable persisted row-ID + field.
 internal static class NoteAskSheetSanitizer
 {
+    private static void RequireUniqueKeys(JsonElement value, int depth)
+    {
+        if (depth > 32) throw new ArgumentException("Sheet JSON nesting is too deep.");
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray()) RequireUniqueKeys(item, depth + 1);
+            return;
+        }
+        if (value.ValueKind != JsonValueKind.Object) return;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in value.EnumerateObject())
+        {
+            if (!seen.Add(property.Name)) throw new ArgumentException("Ambiguous sheet JSON property.");
+            RequireUniqueKeys(property.Value, depth + 1);
+        }
+    }
+
     private static void RejectUnmappedMaskMetadata(JsonElement value, int depth)
     {
         if (depth > 32) throw new ArgumentException("Mask metadata nesting is too deep.");
@@ -60,6 +77,7 @@ internal static class NoteAskSheetSanitizer
                 continue;
             }
             if (root.ValueKind != JsonValueKind.Object) break;
+            RequireUniqueKeys(root, 0);
             RejectUnmappedMaskMetadata(root, 0);
             if (root.TryGetProperty("presentation", out _))
             {
@@ -77,7 +95,7 @@ internal static class NoteAskSheetSanitizer
         if (envelope is not JsonElement doc) return parsed with { Rows = rows, Masked = false };
         if (!doc.TryGetProperty("presentation", out var policy) || policy.ValueKind != JsonValueKind.Object ||
             !policy.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||
-            version.GetInt32() != 1 ||
+            !version.TryGetInt32(out var policyVersion) || policyVersion != 1 ||
             !policy.TryGetProperty("rowIds", out var rowIds) || rowIds.ValueKind != JsonValueKind.Array ||
             !policy.TryGetProperty("maskedCells", out var masked) || masked.ValueKind != JsonValueKind.Object ||
             !doc.TryGetProperty("rows", out var rawRows) || rawRows.ValueKind != JsonValueKind.Array ||
