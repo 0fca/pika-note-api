@@ -50,15 +50,15 @@ public sealed class NoteAskPostgresTests : IAsyncLifetime
     [NoteAskPostgresFact]
     public async Task MigrationIsIdempotentAndUnknownVersionsAreRejected()
     {
-        await Migrate();
+        await ApplyV2();
         await index.CheckSchema(Ct);
-        await Execute("UPDATE note_ask.schema_version SET version = 2");
+        await Execute("UPDATE note_ask.schema_version SET version = 3");
         await Assert.ThrowsAsync<InvalidOperationException>(() => index.CheckSchema(Ct));
-        await Assert.ThrowsAsync<PostgresException>(Migrate);
-        await Execute("UPDATE note_ask.schema_version SET version = 1");
+        await Assert.ThrowsAsync<PostgresException>(ApplyV2);
+        await Execute("UPDATE note_ask.schema_version SET version = 2");
         await Execute("DELETE FROM note_ask.schema_version");
         await Assert.ThrowsAsync<InvalidOperationException>(() => index.CheckSchema(Ct));
-        await Assert.ThrowsAsync<PostgresException>(Migrate);
+        await Assert.ThrowsAsync<PostgresException>(ApplyV2);
     }
 
     [NoteAskPostgresFact]
@@ -85,7 +85,7 @@ public sealed class NoteAskPostgresTests : IAsyncLifetime
                 (bucket_id, note_id, content_revision, metadata_etag, content_hash, content_version,
                  title, state, index_version, extraction_complete, chunk_count)
             SELECT @bucket, gen_random_uuid(), '1', 'synthetic', 'synthetic', gen_random_uuid(),
-                   'synthetic index corpus', 'ready', 1, true, 1
+                   'synthetic index corpus', 'ready', 2, true, 1
             FROM generate_series(1, 4096);
             INSERT INTO note_ask.chunk
                 (bucket_id, note_id, content_version, chunk_index, plain_text, search_vector)
@@ -190,7 +190,7 @@ public sealed class NoteAskPostgresTests : IAsyncLifetime
             "UPDATE note_ask.chunk SET plain_text = repeat('x', 1201)",
             "UPDATE note_ask.document SET extraction_complete = false",
             "UPDATE note_ask.document SET state = 'unknown'",
-            "UPDATE note_ask.document SET index_version = 2",
+            "UPDATE note_ask.document SET index_version = 1",
             "UPDATE note_ask.chunk SET bucket_id = gen_random_uuid()",
             "UPDATE note_ask.chunk SET content_version = gen_random_uuid()",
             "UPDATE note_ask.chunk SET chunk_index = -1",
@@ -246,6 +246,16 @@ public sealed class NoteAskPostgresTests : IAsyncLifetime
         Assert.NotNull(directory);
         var sql = await File.ReadAllTextAsync(Path.Combine(directory.FullName, "docs", "migrations", "001-note-ask.sql"));
         await Execute(sql);
+        await ApplyV2();
+    }
+
+    private async Task ApplyV2()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "PikaNoteAPI.csproj")))
+            directory = directory.Parent;
+        Assert.NotNull(directory);
+        await Execute(await File.ReadAllTextAsync(Path.Combine(directory.FullName, "docs", "migrations", "002-note-ask-sanitized.sql")));
     }
 
     private async Task Execute(string sql)

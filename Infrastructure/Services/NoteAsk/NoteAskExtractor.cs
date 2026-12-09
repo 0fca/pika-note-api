@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AngleSharp.Dom;
 using AngleSharp.Html;
 using AngleSharp.Html.Parser;
@@ -68,7 +69,13 @@ public sealed class NoteAskExtractor : INoteAskExtractor
                 // CSV quoting can hide a password attribute from the outer tokenizer.
                 // Inspect decoded fields as well, before emitting any part of the sheet.
                 foreach (var cell in sheet.Headers.Concat(sheet.Rows.SelectMany(row => row)))
+                {
+                    if (cell.Contains("data-pika-mask", StringComparison.OrdinalIgnoreCase) ||
+                        Regex.IsMatch(cell, @"<input\b[^>]*\btype\s*=\s*(?:""password""|'password'|password\b)",
+                            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50)))
+                        throw new MaskedContentException();
                     ScanContent(cell, 0, budget);
+                }
                 text = string.Join("\n", new[] { string.Join("\t", sheet.Headers) }
                     .Concat(sheet.Rows.Select(row => string.Join("\t", row))));
             }
