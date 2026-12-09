@@ -92,7 +92,11 @@ internal static class NoteAskSheetSanitizer
             }
             break;
         }
-        if (envelope is not JsonElement doc) return parsed with { Rows = rows, Masked = false };
+        if (envelope is not JsonElement doc)
+        {
+            if (parsed.Masked) throw new ArgumentException("Mask policy could not be resolved.");
+            return parsed with { Rows = rows, Masked = false };
+        }
         if (!doc.TryGetProperty("presentation", out var policy) || policy.ValueKind != JsonValueKind.Object ||
             !policy.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||
             !version.TryGetInt32(out var policyVersion) || policyVersion != 1 ||
