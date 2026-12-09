@@ -211,7 +211,7 @@ public sealed class NoteAskExtractor : INoteAskExtractor
     {
         using var document = new HtmlParser(new HtmlParserOptions { IsScripting = false }).ParseDocument(html);
         if (html.Contains("data-pika-mask", StringComparison.OrdinalIgnoreCase) &&
-            !document.All.Any(element => element.HasAttribute("data-pika-mask")))
+            document.QuerySelector("[data-pika-mask]") is null)
             throw new ArgumentException("Unparseable masked HTML.");
         var text = new StringBuilder();
         var nodes = 0;
