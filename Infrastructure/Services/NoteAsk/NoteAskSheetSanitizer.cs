@@ -90,6 +90,11 @@ internal static class NoteAskSheetSanitizer
             if (parsed.Masked) throw new ArgumentException("Mask policy could not be resolved.");
             return parsed with { Rows = rows, Masked = false };
         }
+        // Never allow a second, nested content source to bypass the mask mapping.
+        if (doc.TryGetProperty("content", out var embedded) &&
+            embedded.ValueKind == JsonValueKind.String &&
+            embedded.GetString()!.TrimStart().StartsWith('{'))
+            throw new ArgumentException("Nested sheet envelope with ambiguous mask mapping.");
         if (!doc.TryGetProperty("presentation", out var policy) || policy.ValueKind != JsonValueKind.Object ||
             !policy.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||
             !version.TryGetInt32(out var policyVersion) || policyVersion != 1 ||
