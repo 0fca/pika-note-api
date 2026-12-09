@@ -60,6 +60,19 @@ public sealed class NoteAskExtractionTests
     }
 
     [Fact]
+    public void MaskedSheetCannotCopySecretThroughLegacyColumnLabelFallback()
+    {
+        var content = """
+            {"columns":[{"field":"secret","label":"Secret"},{"field":"visible","label":"secret"}],
+             "rows":[{"secret":"DO_NOT_INDEX_SECRET"}],
+             "presentation":{"version":1,"rowIds":["row-a"],"maskedCells":{"row-a":["secret"]}}}
+            """;
+        var result = extractor.Extract(content, "sheet");
+        Assert.False(result.Complete);
+        Assert.Empty(result.Chunks);
+    }
+
+    [Fact]
     public void MaskedSheetCellInPlainCsvFailsClosed()
     {
         var result = extractor.Extract("Name,Value\\nVisible,<input type=password value=secret>", "sheet");
