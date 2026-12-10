@@ -43,7 +43,7 @@ public sealed class NoteAskOpenApi : IOperationFilter, ISchemaFilter
             {
                 ["status"] = new OpenApiString("found"),
                 ["answer"] = new OpenApiString("A matching note was found in the verified sources."),
-                ["sources"] = new OpenApiArray { new OpenApiObject { ["title"] = new OpenApiString("Infrastructure configuration") } },
+                ["sources"] = new OpenApiArray { new OpenApiObject { ["title"] = new OpenApiString("Infrastructure configuration"), ["noteId"] = new OpenApiString("00000000-0000-0000-0000-000000000002") } },
                 ["retrievalComplete"] = new OpenApiBoolean(true),
                 ["traceId"] = new OpenApiString("opaque-id")
             };
@@ -70,7 +70,7 @@ public sealed class NoteAskOpenApi : IOperationFilter, ISchemaFilter
         {
             schema.AdditionalPropertiesAllowed = false;
             schema.Properties["title"].MaxLength = 160;
-            schema.Required.Add("title");
+            schema.Required.UnionWith(["title", "noteId"]);
         }
         if (context.Type == typeof(NoteAskError))
         {
