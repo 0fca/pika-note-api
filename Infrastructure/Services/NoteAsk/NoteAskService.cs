@@ -10,7 +10,7 @@ using PikaNoteAPI.Domain.Contract;
 
 namespace PikaNoteAPI.Infrastructure.Services.NoteAsk;
 
-public sealed record NoteAskSource(string Title);
+public sealed record NoteAskSource(string Title, Guid NoteId);
 public sealed record NoteAskResponse(string Status, string Answer, IReadOnlyList<NoteAskSource> Sources,
     bool RetrievalComplete, string TraceId);
 
@@ -177,8 +177,10 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
         }
         if (complete && scope != null)
             complete = await coordinator.VerifyCoverage(token, bucketId, scope, total.Token);
-        var titles = evidence.Where(item => sourceIds.Contains(item.Source)).Select(item => item.Title)
-            .Distinct(StringComparer.Ordinal).Take(4).Select(title => new NoteAskSource(title)).ToList();
+        var titles = candidates.Select((candidate, i) => new { Candidate = candidate, Source = evidence[i].Source })
+            .Where(item => sourceIds.Contains(item.Source))
+            .DistinctBy(item => item.Candidate.NoteId).Take(4)
+            .Select(item => new NoteAskSource(item.Candidate.Title, item.Candidate.NoteId)).ToList();
         return new(status, answer, titles, complete, traceId);
     }
 
