@@ -66,9 +66,9 @@ namespace PikaNoteAPI.Domain
                 throw new NoteAskException(503, "NOTE_WRITE_UNCONFIRMED", "The note write could not be confirmed.");
             }
             if (!await Metadata.Complete(noteObject.Id, noteObject.BucketId, operation,
-                result.MachineName, noteObject.HumanName, noteObject.Type, cancellationToken))
+                result.MachineName, noteObject.HumanName, noteObject.Type, noteObject.IndexingEnabled != false, cancellationToken))
                 throw new NoteAskException(409, "NOTE_WRITE_PENDING", "The note requires write reconciliation.");
-            if (_configuration.GetValue<bool>("NoteAsk:IndexOnCreate", true))
+            if (noteObject.IndexingEnabled != false && _configuration.GetValue<bool>("NoteAsk:IndexOnCreate", true))
                 await IndexConfirmed(token, noteObject.Id, noteObject.BucketId, operation, n.Content, cancellationToken);
             return noteObject.Id;
         }
@@ -114,8 +114,8 @@ namespace PikaNoteAPI.Domain
             if (result == null || !string.Equals(result.BucketId, snapshot.Note.BucketId, StringComparison.OrdinalIgnoreCase))
                 throw new NoteAskException(503, "NOTE_WRITE_UNCONFIRMED", "The note write could not be confirmed.");
             if (!await Metadata.Complete(id, snapshot.Note.BucketId, operation, result.MachineName,
-                n.Name, note.Type, cancellationToken)) throw Conflict();
-            if (_configuration.GetValue<bool>("NoteAsk:IndexOnUpdate", true))
+                n.Name, note.Type, n.IndexingEnabled ?? snapshot.Note.IndexingEnabled ?? true, cancellationToken)) throw Conflict();
+            if ((n.IndexingEnabled ?? snapshot.Note.IndexingEnabled) != false && _configuration.GetValue<bool>("NoteAsk:IndexOnUpdate", true))
                 await IndexConfirmed(token, id, snapshot.Note.BucketId, operation, n.Content, cancellationToken);
             return true;
         }

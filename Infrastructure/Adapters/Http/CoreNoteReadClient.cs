@@ -11,13 +11,14 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
 using PikaNoteAPI.Domain.Contract;
 using PikaNoteAPI.Infrastructure.Services.NoteAsk;
 
 namespace PikaNoteAPI.Infrastructure.Adapters.Http;
 
 public sealed class CoreNoteReadClient(HttpClient http, IServiceAccessTokenProvider tokens,
-    IConfiguration configuration, IOptions<NoteAskOptions> options, NoteAskCapacity capacity) : ICoreNoteReader
+    IConfiguration configuration, IOptions<NoteAskOptions> options, NoteAskCapacity capacity, ILogger<CoreNoteReadClient>? logger = null) : ICoreNoteReader
 {
     private Uri Address(string path)
     {
@@ -139,6 +140,11 @@ public sealed class CoreNoteReadClient(HttpClient http, IServiceAccessTokenProvi
                         code = field.GetString();
                 }
                 catch (NoteAskException) { }
+                var operation = request.RequestUri!.AbsolutePath.EndsWith("/Security/ABAN", StringComparison.Ordinal)
+                    ? "ABAN" : request.RequestUri.AbsolutePath.EndsWith("/Content", StringComparison.Ordinal)
+                        ? "Content" : "Buckets";
+                logger?.LogWarning("Core note request rejected: Operation={Operation}, Status={Status}, NoteAskProfile={Profile}, TraceId={TraceId}",
+                    operation, (int)response.StatusCode, profile, System.Diagnostics.Activity.Current?.TraceId.ToString());
                 var contentRoute = request.RequestUri!.AbsolutePath.EndsWith("/Content", StringComparison.Ordinal);
                 var status = (int)response.StatusCode switch
                 {

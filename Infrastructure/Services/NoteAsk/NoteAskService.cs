@@ -35,13 +35,13 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
             retrieval.CancelAfter(TimeSpan.FromSeconds(options.Value.RetrievalSeconds));
             try
             {
-                // Authorization and explicit unencrypted status precede every index lookup.
+                // Authorization and a known bucket encryption state precede every index lookup.
                 using (NoteAskDiagnostics.Measure("authorization"))
                     await core.Authorize(token, bucketId, retrieval.Token);
                 bool? encrypted;
                 using (NoteAskDiagnostics.Measure("encryption"))
                     encrypted = await core.Encryption(token, bucketId, retrieval.Token);
-                if (encrypted != false)
+                if (encrypted is null)
                 {
                     await index.Purge(bucketId, retrieval.Token);
                     return new("uncertain", NoteAskAnswerRules.Uncertain(language), [], false, traceId);
@@ -92,7 +92,7 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
         {
             total.Token.ThrowIfCancellationRequested();
             await core.Authorize(token, bucketId, total.Token);
-            if (await core.Encryption(token, bucketId, total.Token) != false)
+            if (await core.Encryption(token, bucketId, total.Token) is null)
             {
                 await index.Purge(bucketId, total.Token);
                 complete = false;
@@ -100,7 +100,7 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
             if (complete && scope != null)
                 complete = await coordinator.VerifyCoverage(token, bucketId, scope, total.Token);
             await core.Authorize(token, bucketId, total.Token);
-            if (await core.Encryption(token, bucketId, total.Token) != false)
+            if (await core.Encryption(token, bucketId, total.Token) is null)
             {
                 await index.Purge(bucketId, total.Token);
                 return new("uncertain", NoteAskAnswerRules.Uncertain(language), [], false, traceId);
@@ -144,7 +144,7 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
         else
         {
             await core.Authorize(token, bucketId, total.Token);
-            if (await core.Encryption(token, bucketId, total.Token) != false)
+            if (await core.Encryption(token, bucketId, total.Token) is null)
             {
                 await index.Purge(bucketId, total.Token);
                 return new("uncertain", NoteAskAnswerRules.Uncertain(language), [], false, traceId);
@@ -162,7 +162,7 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
             sourceIds = result.SourceIds;
         }
         await core.Authorize(token, bucketId, total.Token);
-        if (await core.Encryption(token, bucketId, total.Token) != false)
+        if (await core.Encryption(token, bucketId, total.Token) is null)
         {
             await index.Purge(bucketId, total.Token);
             return new("uncertain", NoteAskAnswerRules.Uncertain(language), [], false, traceId);

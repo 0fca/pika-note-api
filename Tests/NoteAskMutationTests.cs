@@ -37,7 +37,7 @@ public sealed class NoteAskMutationTests
                 MachineName = "protected"
             });
         fixture.Metadata.Setup(value => value.Complete(fixture.Id.ToString(), fixture.Bucket.ToString(), It.IsAny<string>(),
-                "protected", "Updated", "note", It.IsAny<CancellationToken>()))
+                "protected", "Updated", "note", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .Callback(() => events.Add("complete")).ReturnsAsync(true);
         Assert.True(await fixture.Service.UpdateNoteAsUser(new() { Name = "Updated", Content = "new" },
             fixture.Id.ToString(), "user"));
@@ -71,7 +71,7 @@ public sealed class NoteAskMutationTests
                     MachineName = "protected"
                 });
         fixture.Metadata.Setup(value => value.Complete(fixture.Id.ToString(), fixture.Bucket.ToString(), It.IsAny<string>(),
-            "protected", "Updated", "note", It.IsAny<CancellationToken>())).ReturnsAsync(false);
+            "protected", "Updated", "note", It.IsAny<bool>(), It.IsAny<CancellationToken>())).ReturnsAsync(false);
         var error = await Assert.ThrowsAsync<NoteAskException>(() => fixture.Service.UpdateNoteAsUser(
             new() { Name = "Updated", Content = "new" }, fixture.Id.ToString(), "user"));
         Assert.Equal(409, error.Status);
@@ -120,7 +120,7 @@ public sealed class NoteAskMutationTests
                 MachineName = "protected"
             });
         fixture.Metadata.Setup(value => value.Complete(It.IsAny<string>(), fixture.Bucket.ToString(), It.IsAny<string>(),
-                "protected", "New", "note", It.IsAny<CancellationToken>()))
+                "protected", "New", "note", It.IsAny<bool>(), It.IsAny<CancellationToken>()))
             .Callback(() => events.Add("ready")).ReturnsAsync(true);
         var input = new NoteAddUpdateDto { Name = "New", Content = "content" };
         input.UpdateBucketId(fixture.Bucket.ToString().ToUpperInvariant());

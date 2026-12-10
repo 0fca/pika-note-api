@@ -33,6 +33,12 @@ public class Note
     [JsonPropertyName("attachments")]
     public List<NoteAttachment>? Attachments { get; private set; }
 
+    [JsonProperty("indexingEnabled", NullValueHandling = NullValueHandling.Ignore)]
+    [JsonPropertyName("indexingEnabled")]
+    public bool? IndexingEnabled { get; private set; }
+
+    public void SetIndexingEnabled(bool enabled) => IndexingEnabled = enabled;
+
     [JsonProperty("contentRevision", NullValueHandling = NullValueHandling.Ignore)]
     [JsonPropertyName("contentRevision")]
     public string? ContentRevision { get; private set; }
