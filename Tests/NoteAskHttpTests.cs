@@ -31,7 +31,7 @@ public sealed class NoteAskHttpTests(UserTokenAuthenticationTests.Fixture identi
             Assert.Equal("found", json.RootElement.GetProperty("status").GetString());
             var source = Assert.Single(json.RootElement.GetProperty("sources").EnumerateArray());
             Assert.Equal(new[] { "noteId", "title" }, source.EnumerateObject().Select(property => property.Name).Order().ToArray());
-            Assert.Equal(note.NoteId, source.GetProperty("noteId").GetGuid());
+            Assert.Equal(Guid.Parse(note.Note.Id.ToString()), source.GetProperty("noteId").GetGuid());
         }
     }
 
