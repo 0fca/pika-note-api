@@ -13,37 +13,70 @@ public sealed class NoteAskExtractionTests
 {
     private readonly NoteAskExtractor extractor = new();
 
-    [Theory]
-    [InlineData("<p>Visible</p><head><meta data-pika-mask='1'></head>", "note")]
-    [InlineData("<p>Visible</p><template><input TYPE='PASSWORD' value='secret'></template>", "note")]
-    [InlineData("<p>Visible</p><div data-pika-runtime><span data-pika-mask>secret</span></div>", "note")]
-    [InlineData("<p>Visible</p><input type=password value=secret hidden>", "note")]
-    [InlineData("{\"content\":\"<p>Visible</p>\",\"unused\":{\"data-pika-mask\":false}}", "note")]
-    [InlineData("{\"rows\":[{\"a\":\"Visible\"}],\"presentation\":{\"maskedCells\":{\"a\":[0]}}}", "sheet")]
-    [InlineData("{\"rows\":[{\"a\":\"Visible\"}],\"unused\":{\"rows\":[{\"type\":\"password\",\"value\":\"secret\"}]}}", "sheet")]
-    [InlineData("Header,Other\nVisible,<input type=password value=secret>", "sheet")]
-    [InlineData("Header,Other\nVisible,\"<input type=\"\"password\"\" value=\"\"secret\"\">\"", "sheet")]
-    public void AnyMaskExcludesWholeDocumentIncludingDroppedNodesAndUnusedMetadata(string content, string type)
+    [Fact]
+    public void MaskedHtmlSubtreesAreRemovedButOtherEvidenceRemains()
     {
-        var result = extractor.Extract(content, type);
+        var content = "<p>WireGuard uses UDP 51820.</p><div data-pika-mask='1'>DO_NOT_INDEX_SECRET<input type='password' value='SECOND_SECRET'></div><p>Backups last 14 days.</p>";
+        var result = extractor.Extract(content, "note");
+        Assert.True(result.Complete);
+        var evidence = string.Join("\n", result.Chunks);
+        Assert.Contains("WireGuard", evidence);
+        Assert.Contains("Backups", evidence);
+        Assert.DoesNotContain("DO_NOT_INDEX_SECRET", evidence);
+        Assert.DoesNotContain("SECOND_SECRET", evidence);
+    }
+
+    [Fact]
+    public void MaskedSheetCellsAreRedactedWithoutRemovingOtherRows()
+    {
+        var content = JsonSerializer.Serialize(new
+        {
+            columns = new[] { new { field = "name", label = "Name" }, new { field = "credential", label = "Credential" } },
+            rows = new[] { new { name = "WireGuard", credential = "DO_NOT_INDEX_SECRET" },
+                           new { name = "PostgreSQL", credential = "Visible value" } },
+            presentation = new
+            {
+                version = 1,
+                rowIds = new[] { "row-first", "row-second" },
+                maskedCells = new Dictionary<string, string[]> { ["row-first"] = ["credential"] }
+            }
+        });
+        var result = extractor.Extract(content, "sheet");
+        Assert.True(result.Complete);
+        var evidence = string.Join("\n", result.Chunks);
+        Assert.Contains("WireGuard", evidence);
+        Assert.Contains("Visible value", evidence);
+        Assert.DoesNotContain("DO_NOT_INDEX_SECRET", evidence);
+    }
+
+    [Theory]
+    [InlineData("{\"columns\":[{\"field\":\"a\",\"label\":\"A\"}],\"rows\":[{\"a\":\"SECRET\"}],\"presentation\":{\"version\":2,\"rowIds\":[\"row-a\"],\"maskedCells\":{\"row-a\":[\"a\"]}}}")]
+    [InlineData("{\"columns\":[{\"field\":\"a\",\"label\":\"A\"}],\"rows\":[{\"a\":\"SECRET\"}],\"presentation\":{\"version\":1,\"rowIds\":[],\"maskedCells\":{\"row-a\":[\"a\"]}}}")]
+    public void MalformedSheetMaskPolicyExcludesWholeDocument(string content)
+    {
+        var result = extractor.Extract(content, "sheet");
         Assert.False(result.Complete);
-        Assert.Equal("masked", result.Reason);
         Assert.Empty(result.Chunks);
     }
 
     [Fact]
-    public void AllNestedSheetEnvelopesAreCheckedBeforeSelectingRowsOrCsv()
+    public void MaskedSheetCannotCopySecretThroughLegacyColumnLabelFallback()
     {
-        var inner = JsonSerializer.Serialize(new
-        {
-            csv = "Name,Value\nWireGuard,IPv6",
-            presentation = new { maskedCells = new Dictionary<string, int[]> { ["column_2"] = [0] } }
-        });
-        var content = JsonSerializer.Serialize(new { content = JsonSerializer.Serialize(inner) });
+        var content = """
+            {"columns":[{"field":"secret","label":"Secret"},{"field":"visible","label":"secret"}],
+             "rows":[{"secret":"DO_NOT_INDEX_SECRET"}],
+             "presentation":{"version":1,"rowIds":["row-a"],"maskedCells":{"row-a":["secret"]}}}
+            """;
         var result = extractor.Extract(content, "sheet");
         Assert.False(result.Complete);
-        Assert.Equal("masked", result.Reason);
         Assert.Empty(result.Chunks);
+    }
+
+    [Fact]
+    public void MaskedSheetCellInPlainCsvFailsClosed()
+    {
+        var result = extractor.Extract("Name,Value\\nVisible,<input type=password value=secret>", "sheet");
+        Assert.False(result.Complete);
     }
 
     [Fact]
@@ -78,7 +111,7 @@ public sealed class NoteAskExtractionTests
     [InlineData("[[\"Name\",\"Value\"],[\"WireGuard\",\"IPv6\"]]", "Name\tValue\nWireGuard\tIPv6")]
     [InlineData("[{\"Name\":\"WireGuard\",\"Value\":\"IPv6\"}]", "Name\tValue\nWireGuard\tIPv6")]
     [InlineData("{\"csv\":\"Name;Value\\nWireGuard;\\\"IPv6; literal\\\"\"}", "Name\tValue\nWireGuard\tIPv6; literal")]
-    [InlineData("{\"content\":\"Name,Value\\nWireGuard,IPv6\",\"presentation\":{\"maskedCells\":{}}}", "Name\tValue\nWireGuard\tIPv6")]
+    [InlineData("{\"content\":\"Name,Value\\nWireGuard,IPv6\"}", "Name\tValue\nWireGuard\tIPv6")]
     public void EditorSheetFormatsAreExtractedAsLiteralRows(string content, string expected)
     {
         var result = extractor.Extract(content, "sheet");

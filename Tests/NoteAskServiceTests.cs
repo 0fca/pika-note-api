@@ -118,7 +118,7 @@ public sealed class NoteAskServiceTests
     }
 
     [Fact]
-    public async Task ConfirmedMutationNeverIndexesEncryptedBucket()
+    public async Task ConfirmedMutationIndexesExplicitlyEncryptedBucket()
     {
         using var fixture = new NoteAskFixture();
         var snapshot = fixture.Add("Private", "<p>WireGuard peers.</p>");
@@ -128,8 +128,8 @@ public sealed class NoteAskServiceTests
             fixture.Index.Object, new NoteAskExtractor(options), options);
         await coordinator.IndexConfirmedMutation("user", snapshot.Note.Id, fixture.Bucket.ToString(),
             snapshot.Note.ContentRevision!, fixture.Content[snapshot.Note.MachineName], default);
-        fixture.Index.Verify(value => value.Activate(It.IsAny<NoteAskDocument>(), It.IsAny<CancellationToken>()), Times.Never);
-        fixture.Index.Verify(value => value.Purge(fixture.Bucket, It.IsAny<CancellationToken>()), Times.Once);
+        fixture.Index.Verify(value => value.Activate(It.IsAny<NoteAskDocument>(), It.IsAny<CancellationToken>()), Times.Once);
+        fixture.Index.Verify(value => value.Purge(fixture.Bucket, It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -182,15 +182,30 @@ public sealed class NoteAskServiceTests
     }
 
     [Fact]
-    public async Task EncryptedBucketPurgesDerivedDataAndNeverReadsNotes()
+    public async Task EncryptedBucketCanProvideSanitizedEvidence()
     {
         using var fixture = new NoteAskFixture();
         fixture.Core.Setup(value => value.Encryption("user", fixture.Bucket, It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        fixture.Add("Private deployment", "<p>WireGuard runs here.</p><p data-pika-mask='1'>DO_NOT_INDEX_SECRET</p>");
         var result = await fixture.Ask("WireGuard");
-        Assert.Equal("uncertain", result.Status);
-        Assert.False(result.RetrievalComplete);
-        Assert.Empty(fixture.Metadata.Invocations);
-        fixture.Index.Verify(value => value.Purge(fixture.Bucket, It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+        Assert.Equal("found", result.Status);
+        Assert.Single(result.Sources);
+        fixture.Index.Verify(value => value.Activate(It.Is<NoteAskDocument>(d =>
+            d.Chunks.All(text => !text.Contains("DO_NOT_INDEX_SECRET"))), It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+    }
+
+    [Fact]
+    public async Task OptedOutNoteNeverEntersIndex()
+    {
+        using var fixture = new NoteAskFixture();
+        var note = fixture.Add("Private deployment", "<p>WireGuard secret.</p>");
+        note.Note.SetIndexingEnabled(false);
+        var result = await fixture.Ask("WireGuard");
+        Assert.NotEqual("found", result.Status);
+        Assert.Empty(result.Sources);
+        fixture.Index.Verify(value => value.Activate(It.IsAny<NoteAskDocument>(), It.IsAny<CancellationToken>()), Times.Never);
+        fixture.Index.Verify(value => value.Invalidate(fixture.Bucket, Guid.Parse(note.Note.Id),
+            It.IsAny<CancellationToken>()), Times.AtLeastOnce);
     }
 
     [Fact]
