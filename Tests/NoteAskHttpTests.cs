@@ -13,10 +13,10 @@ public sealed class NoteAskHttpTests(UserTokenAuthenticationTests.Fixture identi
     : IClassFixture<UserTokenAuthenticationTests.Fixture>
 {
     [Fact]
-    public async Task RealCookieAndBearerPipelineReturnsOnlyContractFieldsAndTitleSources()
+    public async Task RealCookieAndBearerPipelineReturnsOnlyContractFieldsAndAuthorizedNoteSources()
     {
         using var fixture = new NoteAskFixture(token: "administrator");
-        fixture.Add("Infrastructure", "<p>WireGuard configuration.</p>");
+        var note = fixture.Add("Infrastructure", "<p>WireGuard configuration.</p>");
         await using var api = await identity.CreateApiAsync(configureServices: services => services.AddSingleton(fixture.Service));
         using var client = UserTokenAuthenticationTests.Fixture.CreateClient(api);
         foreach (var cookie in new[] { false, true })
@@ -30,7 +30,8 @@ public sealed class NoteAskHttpTests(UserTokenAuthenticationTests.Fixture identi
                 json.RootElement.EnumerateObject().Select(property => property.Name).Order().ToArray());
             Assert.Equal("found", json.RootElement.GetProperty("status").GetString());
             var source = Assert.Single(json.RootElement.GetProperty("sources").EnumerateArray());
-            Assert.Equal("title", Assert.Single(source.EnumerateObject()).Name);
+            Assert.Equal(new[] { "noteId", "title" }, source.EnumerateObject().Select(property => property.Name).Order().ToArray());
+            Assert.Equal(Guid.Parse(note.Note.Id.ToString()), source.GetProperty("noteId").GetGuid());
         }
     }
 
