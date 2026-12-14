@@ -6,6 +6,7 @@ public sealed class NoteAskOptions
 {
     public bool Enabled { get; set; }
     public bool IndexEnabled { get; set; }
+    public bool SharedEvidenceEnabled { get; set; }
     public bool IndexOnCreate { get; set; } = true;
     public bool IndexOnUpdate { get; set; } = true;
     public bool IndexOnRead { get; set; } = true;

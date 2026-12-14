@@ -11,6 +11,8 @@ using PikaNoteAPI.Domain.Contract;
 namespace PikaNoteAPI.Infrastructure.Services.NoteAsk;
 
 public sealed record NoteAskSource(string Title, Guid NoteId);
+public sealed record NoteKnowledgePassage(string Source, Guid NoteId, string Title, string Text);
+public sealed record NoteKnowledgeResult(IReadOnlyList<NoteKnowledgePassage> Evidence, bool RetrievalComplete);
 public sealed record NoteAskResponse(string Status, string Answer, IReadOnlyList<NoteAskSource> Sources,
     bool RetrievalComplete, string TraceId);
 
@@ -182,6 +184,81 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
             .DistinctBy(item => item.Candidate.NoteId).Take(4)
             .Select(item => new NoteAskSource(item.Candidate.Title, item.Candidate.NoteId)).ToList();
         return new(status, answer, titles, complete, traceId);
+    }
+
+    // The same index and canonical verification as NoteAsk; no model invocation.
+    // Never return raw note HTML or credentials, and never trust index contents alone.
+    public async Task<NoteKnowledgeResult> RetrieveEvidence(string token, Guid bucketId, string question,
+        CancellationToken cancellationToken)
+    {
+        if (!options.Value.Enabled || !options.Value.IndexEnabled || !options.Value.SharedEvidenceEnabled)
+            throw new NoteAskException(503, "NOTE_EVIDENCE_DISABLED", "Shared note retrieval is disabled.");
+        using var gate = NoteAskCapacity.Enter(capacity.Ask);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(options.Value.RetrievalSeconds));
+        var ct = deadline.Token;
+        var terms = NoteAskTerms.Extract(question);
+        await core.Authorize(token, bucketId, ct);
+        if (await core.Encryption(token, bucketId, ct) is null)
+        {
+            await index.Purge(bucketId, ct);
+            return new([], false);
+        }
+        await index.CheckSchema(ct);
+        var candidates = new List<NoteAskCandidate>();
+        var complete = false;
+        IReadOnlyList<NoteAskScopeNote>? scope = null;
+        if (terms.Count > 0)
+        {
+            await Find();
+            if (candidates.Count == 0)
+            {
+                var coverage = await coordinator.Refresh(token, bucketId, ct);
+                complete = coverage.Complete;
+                scope = coverage.Scope;
+                await Find();
+            }
+        }
+        await core.Authorize(token, bucketId, ct);
+        if (await core.Encryption(token, bucketId, ct) is null)
+        {
+            await index.Purge(bucketId, ct);
+            return new([], false);
+        }
+        foreach (var candidate in candidates)
+        {
+            if (!await coordinator.Verify(token, candidate, ct))
+            {
+                await index.Invalidate(bucketId, candidate.NoteId, ct);
+                return new([], false);
+            }
+        }
+        if (complete && scope != null)
+            complete = await coordinator.VerifyCoverage(token, bucketId, scope, ct);
+        var evidence = candidates.Select((candidate, i) => new NoteAskEvidence($"N{i + 1}", candidate.Title, candidate.Text)).ToList();
+        var bounded = NoteAskEvidenceBudget.Select(evidence, options.Value.MaximumEvidenceBytes,
+            item => terms.Any(term => Matches(item.Title + "\n" + item.Text, term)));
+        return new(bounded.Select(item => new NoteKnowledgePassage(item.Source,
+            candidates[evidence.FindIndex(x => x.Source == item.Source)].NoteId, item.Title, item.Text)).ToList(), complete);
+
+        async Task Find()
+        {
+            var ranked = await index.Search(bucketId, string.Join(' ', terms), terms, 16, ct);
+            foreach (var item in ranked.OrderByDescending(item => NoteAskTerms.TitleMatchRank(question, item.Title)))
+            {
+                if (item.BucketId != bucketId || item.Title.Length > 160 || item.Text.Length > 1200)
+                    throw new NoteAskException(502, "NOTE_ASK_INVALID_INDEX", "The index returned invalid evidence.");
+                if (candidates.Any(x => x.NoteId == item.NoteId) || !Relevant(item, terms)) continue;
+                if (!await coordinator.Verify(token, item, ct))
+                {
+                    await index.Invalidate(bucketId, item.NoteId, ct);
+                    complete = false;
+                    continue;
+                }
+                candidates.Add(item);
+                if (candidates.Count == 4) break;
+            }
+        }
     }
 
     private static bool Relevant(NoteAskCandidate candidate, IReadOnlyList<string> terms) =>

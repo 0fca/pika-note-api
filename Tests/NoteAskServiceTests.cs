@@ -169,6 +169,34 @@ public sealed class NoteAskServiceTests
     }
 
     [Fact]
+    public async Task SharedEvidenceUsesExistingVerifiedIndexWithoutInference()
+    {
+        using var fixture = new NoteAskFixture();
+        fixture.Options.SharedEvidenceEnabled = true;
+        fixture.Add("Infrastructure", "<p>WireGuard peers.</p><p data-pika-mask='1'>DO_NOT_INDEX_SECRET</p>");
+        var result = await fixture.Service.RetrieveEvidence("user", fixture.Bucket, "WireGuard", default);
+        var passage = Assert.Single(result.Evidence);
+        Assert.Equal("Infrastructure", passage.Title);
+        Assert.Contains("WireGuard", passage.Text);
+        Assert.DoesNotContain("DO_NOT_INDEX_SECRET", passage.Text);
+        Assert.Empty(fixture.Inference.Invocations);
+    }
+
+    [Fact]
+    public async Task SharedEvidenceDenialDoesNotTouchIndex()
+    {
+        using var fixture = new NoteAskFixture();
+        fixture.Options.SharedEvidenceEnabled = true;
+        fixture.Core.Setup(value => value.Authorize("user", fixture.Bucket, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new NoteAskException(403, "denied", "denied"));
+        var error = await Assert.ThrowsAsync<NoteAskException>(() =>
+            fixture.Service.RetrieveEvidence("user", fixture.Bucket, "WireGuard", default));
+        Assert.Equal(403, error.Status);
+        Assert.Empty(fixture.Index.Invocations);
+        Assert.Empty(fixture.Inference.Invocations);
+    }
+
+    [Fact]
     public async Task DeniedBucketTouchesNoMetadataIndexOrInference()
     {
         using var fixture = new NoteAskFixture();

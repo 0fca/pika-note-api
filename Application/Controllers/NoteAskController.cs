@@ -40,7 +40,13 @@ public sealed class NoteAskController(NoteAskService service, PdfExportRequestAu
     [ProducesResponseType(typeof(NoteAskError), 502)]
     [ProducesResponseType(typeof(NoteAskError), 503)]
     [ProducesResponseType(typeof(NoteAskError), 504)]
-    public async Task<IActionResult> Ask()
+    public Task<IActionResult> Ask() => ReadRequest(false);
+
+    [HttpPost("evidence")]
+    [ApiExplorerSettings(IgnoreApi = true)]
+    public Task<IActionResult> Evidence() => ReadRequest(true);
+
+    private async Task<IActionResult> ReadRequest(bool evidenceOnly)
     {
         var token = ValidatedUserCredential.Get(HttpContext);
         if (string.IsNullOrEmpty(token))
@@ -69,6 +75,8 @@ public sealed class NoteAskController(NoteAskService service, PdfExportRequestAu
             if (question.Length is < 1 or > 500 || string.IsNullOrWhiteSpace(question.Trim('*'))
                 || question.IndexOf('\0') >= 0)
                 throw new NoteAskException(400, "NOTE_ASK_INVALID_REQUEST", "The question must contain 1 to 500 characters.");
+            if (evidenceOnly)
+                return Ok(await service.RetrieveEvidence(token, bucketId, question, HttpContext.RequestAborted));
             return Ok(await service.Ask(token, bucketId, question, Request.Headers.AcceptLanguage.ToString(),
                 HttpContext.TraceIdentifier, HttpContext.RequestAborted));
         }
