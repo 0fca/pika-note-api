@@ -246,6 +246,7 @@ namespace PikaNoteAPI
 
             services.AddTransient<ISecurityService, SecurityService>();
             services.Configure<NoteAskOptions>(Configuration.GetSection("NoteAsk"));
+            services.AddSingleton<NoteEvidenceGrantCodec>();
             services.AddSingleton<NoteAskCapacity>();
             services.AddSingleton<IServiceAccessTokenProvider, ServiceAccessTokenProvider>();
             services.AddHttpClient<ICoreNoteReader, CoreNoteReadClient>(client => client.Timeout = System.Threading.Timeout.InfiniteTimeSpan)
@@ -315,6 +316,7 @@ namespace PikaNoteAPI
             app.UseCors("Base");
             app.UseMiddleware<NoteAskErrors>();
             app.UseOiddictAuthenticationCookieSupport();
+            app.UseMiddleware<NoteEvidenceDelegationMiddleware>();
             app.UseAuthentication();
             app.UseMiddleware<ValidatedUserAuthenticationMiddleware>();
 

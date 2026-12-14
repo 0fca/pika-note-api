@@ -188,6 +188,17 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
 
     // The same index and canonical verification as NoteAsk; no model invocation.
     // Never return raw note HTML or credentials, and never trust index contents alone.
+    public async Task AuthorizeDelegation(string token, Guid bucketId, CancellationToken cancellationToken)
+    {
+        if (!options.Value.Enabled || !options.Value.IndexEnabled ||
+            !options.Value.SharedEvidenceEnabled || !options.Value.DelegationEnabled)
+            throw new NoteAskException(503, "NOTE_EVIDENCE_DELEGATION_DISABLED", "Evidence delegation is disabled.");
+        using var gate = NoteAskCapacity.Enter(capacity.Ask);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(options.Value.RetrievalSeconds));
+        await core.Authorize(token, bucketId, deadline.Token);
+    }
+
     public async Task<NoteKnowledgeResult> RetrieveEvidence(string token, Guid bucketId, string question,
         CancellationToken cancellationToken)
     {

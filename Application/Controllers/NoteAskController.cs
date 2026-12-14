@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using PikaNoteAPI.Application.Services;
 using PikaNoteAPI.Infrastructure.Adapters.Http;
 using PikaNoteAPI.Infrastructure.Services.NoteAsk;
@@ -40,13 +42,18 @@ public sealed class NoteAskController(NoteAskService service, PdfExportRequestAu
     [ProducesResponseType(typeof(NoteAskError), 502)]
     [ProducesResponseType(typeof(NoteAskError), 503)]
     [ProducesResponseType(typeof(NoteAskError), 504)]
-    public Task<IActionResult> Ask() => ReadRequest(false);
+    public Task<IActionResult> Ask() => ReadRequest(false, false);
 
     [HttpPost("evidence")]
     [ApiExplorerSettings(IgnoreApi = true)]
-    public Task<IActionResult> Evidence() => ReadRequest(true);
+    public Task<IActionResult> Evidence() => ReadRequest(true, false);
 
-    private async Task<IActionResult> ReadRequest(bool evidenceOnly)
+    [HttpPost("delegate")]
+    [DisableCors]
+    [ApiExplorerSettings(IgnoreApi = true)]
+    public Task<IActionResult> DelegateEvidence() => ReadRequest(false, true);
+
+    private async Task<IActionResult> ReadRequest(bool evidenceOnly, bool issueGrant)
     {
         var token = ValidatedUserCredential.Get(HttpContext);
         if (string.IsNullOrEmpty(token))
@@ -75,8 +82,25 @@ public sealed class NoteAskController(NoteAskService service, PdfExportRequestAu
             if (question.Length is < 1 or > 500 || string.IsNullOrWhiteSpace(question.Trim('*'))
                 || question.IndexOf('\0') >= 0)
                 throw new NoteAskException(400, "NOTE_ASK_INVALID_REQUEST", "The question must contain 1 to 500 characters.");
+            if (issueGrant)
+            {
+                // Delegation is a service-to-service bearer request, not a browser cookie operation.
+                if (Startup.CountIdentityCookies(Request) != 0 || Request.Headers.ContainsKey("Origin"))
+                    throw new NoteAskException(403, "NOTE_EVIDENCE_DELEGATION_DENIED", "Delegation requires bearer authentication.");
+                var codec = HttpContext.RequestServices.GetRequiredService<NoteEvidenceGrantCodec>();
+                await service.AuthorizeDelegation(token, bucketId, HttpContext.RequestAborted);
+                return Ok(new { accessToken = codec.Issue(token, bucketId, question) });
+            }
             if (evidenceOnly)
+            {
+                var settings = HttpContext.RequestServices.GetRequiredService<IOptions<NoteAskOptions>>().Value;
+                var grant = HttpContext.Items[NoteEvidenceGrantCodec.ContextKey] as NoteEvidenceGrant;
+                if (settings.DelegationEnabled && settings.RequireDelegatedEvidence && grant is null)
+                    throw new NoteAskException(403, "NOTE_EVIDENCE_GRANT_REQUIRED", "A scoped evidence grant is required.");
+                if (grant is not null && !grant.Matches(bucketId, question))
+                    throw new NoteAskException(403, "NOTE_EVIDENCE_SCOPE_DENIED", "Evidence grant scope does not match.");
                 return Ok(await service.RetrieveEvidence(token, bucketId, question, HttpContext.RequestAborted));
+            }
             return Ok(await service.Ask(token, bucketId, question, Request.Headers.AcceptLanguage.ToString(),
                 HttpContext.TraceIdentifier, HttpContext.RequestAborted));
         }
