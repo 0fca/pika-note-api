@@ -252,6 +252,9 @@ namespace PikaNoteAPI
             services.AddHttpClient<ICoreNoteReader, CoreNoteReadClient>(client => client.Timeout = System.Threading.Timeout.InfiniteTimeSpan)
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
                 .RemoveAllLoggers();
+            services.AddHttpClient<NoteAgentExecutionClient>(client => client.Timeout = System.Threading.Timeout.InfiniteTimeSpan)
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false })
+                .RemoveAllLoggers();
             services.AddHttpClient<IGroundedAnswerClient, GroundedAnswerClient>(client => client.Timeout = System.Threading.Timeout.InfiniteTimeSpan)
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
                 .RemoveAllLoggers();

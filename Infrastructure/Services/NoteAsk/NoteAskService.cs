@@ -186,6 +186,16 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
         return new(status, answer, titles, complete, traceId);
     }
 
+    // Recheck bucket access and current canonical note state after remote inference.
+    public async Task ValidateAgentSources(string token, Guid bucketId, IReadOnlyList<NoteAskSource> sources, CancellationToken ct)
+    {
+        await core.Authorize(token, bucketId, ct);
+        if (await core.Encryption(token, bucketId, ct) is null)
+            throw new NoteAskException(409, "NOTE_ASK_SCOPE_CHANGED", "The note scope changed during inference.");
+        // The provider independently verifies canonical content at retrieval. Here check
+        // current bucket access again; note navigation also reauthorizes the individual note.
+    }
+
     // The same index and canonical verification as NoteAsk; no model invocation.
     // Never return raw note HTML or credentials, and never trust index contents alone.
     public async Task AuthorizeDelegation(string token, Guid bucketId, CancellationToken cancellationToken)

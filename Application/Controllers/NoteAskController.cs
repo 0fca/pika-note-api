@@ -101,6 +101,12 @@ public sealed class NoteAskController(NoteAskService service, PdfExportRequestAu
                     throw new NoteAskException(403, "NOTE_EVIDENCE_SCOPE_DENIED", "Evidence grant scope does not match.");
                 return Ok(await service.RetrieveEvidence(token, bucketId, question, HttpContext.RequestAborted));
             }
+            var executionOptions = HttpContext.RequestServices.GetRequiredService<IOptions<NoteAskOptions>>().Value;
+            if (executionOptions.UseAgentExecution)
+            {
+                var client = HttpContext.RequestServices.GetRequiredService<NoteAgentExecutionClient>();
+                return Ok(await client.Ask(token, bucketId, question, HttpContext.TraceIdentifier, HttpContext.RequestAborted));
+            }
             return Ok(await service.Ask(token, bucketId, question, Request.Headers.AcceptLanguage.ToString(),
                 HttpContext.TraceIdentifier, HttpContext.RequestAborted));
         }

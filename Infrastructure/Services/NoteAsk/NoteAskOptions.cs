@@ -7,6 +7,10 @@ public sealed class NoteAskOptions
     public bool Enabled { get; set; }
     public bool IndexEnabled { get; set; }
     public bool SharedEvidenceEnabled { get; set; }
+    public bool UseAgentExecution { get; set; }
+    public Guid? ExecutionAgentId { get; set; }
+    public int ExecutionTimeoutSeconds { get; set; } = 60;
+    public int RequestTimeoutSeconds => UseAgentExecution ? ExecutionTimeoutSeconds : TotalSeconds;
     public bool DelegationEnabled { get; set; }
     public bool RequireDelegatedEvidence { get; set; } = true;
     public string? DelegationKey { get; set; }
@@ -39,6 +43,11 @@ public sealed class NoteAskOptions
 
     public void Validate()
     {
+        if (UseAgentExecution && (!Enabled || !IndexEnabled || !SharedEvidenceEnabled || !DelegationEnabled ||
+            ExecutionAgentId is null || ExecutionAgentId == Guid.Empty || ExecutionTimeoutSeconds is < 15 or > 240 ||
+            !Uri.TryCreate(ChatBaseUrl, UriKind.Absolute, out var chatUri) || chatUri.Scheme != "https" ||
+            chatUri.UserInfo.Length != 0 || chatUri.Query.Length != 0 || chatUri.Fragment.Length != 0 || chatUri.AbsolutePath != "/"))
+            throw new InvalidOperationException("Invalid NoteAsk agent execution configuration.");
         if (DelegationEnabled && (!Enabled || !IndexEnabled || !SharedEvidenceEnabled ||
             DelegationLifetimeSeconds is < 15 or > 120 || !NoteEvidenceGrantCodec.HasValidKey(this)))
             throw new InvalidOperationException("Invalid NoteAsk delegation configuration.");
