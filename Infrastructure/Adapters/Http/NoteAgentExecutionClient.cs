@@ -9,6 +9,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Logging;
 using PikaNoteAPI.Infrastructure.Services.NoteAsk;
 
 namespace PikaNoteAPI.Infrastructure.Adapters.Http;
@@ -16,7 +17,7 @@ namespace PikaNoteAPI.Infrastructure.Adapters.Http;
 // Explicit deployment-selected application route. No service identity fallback,
 // arbitrary browser-supplied agent ID, or fallback after an upstream failure.
 public sealed class NoteAgentExecutionClient(HttpClient http, IOptions<NoteAskOptions> options,
-    NoteAskService service, NoteAskCapacity capacity)
+    NoteAskService service, NoteAskCapacity capacity, ILogger<NoteAgentExecutionClient> logger)
 {
     public async Task<NoteAskResponse> Ask(string token, Guid bucketId, string question, string traceId, CancellationToken ct)
     {
@@ -38,9 +39,13 @@ public sealed class NoteAgentExecutionClient(HttpClient http, IOptions<NoteAskOp
         {
             using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             if (!response.IsSuccessStatusCode)
-                throw new NoteAskException((int)response.StatusCode switch
-                { 400 => 400, 401 => 401, 403 => 403, 429 => 429, 503 => 503, 504 => 504, _ => 502 },
-                    "NOTE_ASK_AGENT_FAILED", "The configured Note agent could not complete the request.");
+            {
+                var status = (int)response.StatusCode;
+                logger.LogWarning("Note agent upstream rejected: AgentId={AgentId}, TraceId={TraceId}, UpstreamStatus={UpstreamStatus}", agent, traceId, status);
+                throw new NoteAskException(status switch
+                { 400 => 400, 401 => 401, 403 => 403, 409 => 409, 429 => 429, 503 => 503, 504 => 504, _ => 502 },
+                    status == 404 ? "NOTE_ASK_AGENT_UNAVAILABLE" : "NOTE_ASK_AGENT_FAILED", "The configured Note agent could not complete the request.");
+            }
             await using var stream = await response.Content.ReadAsStreamAsync(ct);
             using var json = await BoundedJson.Read(stream, 8192, ct);
             var result = Parse(json.RootElement, traceId);
