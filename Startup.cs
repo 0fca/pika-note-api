@@ -246,10 +246,14 @@ namespace PikaNoteAPI
 
             services.AddTransient<ISecurityService, SecurityService>();
             services.Configure<NoteAskOptions>(Configuration.GetSection("NoteAsk"));
+            services.AddSingleton<NoteEvidenceGrantCodec>();
             services.AddSingleton<NoteAskCapacity>();
             services.AddSingleton<IServiceAccessTokenProvider, ServiceAccessTokenProvider>();
             services.AddHttpClient<ICoreNoteReader, CoreNoteReadClient>(client => client.Timeout = System.Threading.Timeout.InfiniteTimeSpan)
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+                .RemoveAllLoggers();
+            services.AddHttpClient<NoteAgentExecutionClient>(client => client.Timeout = System.Threading.Timeout.InfiniteTimeSpan)
+                .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false, UseProxy = false })
                 .RemoveAllLoggers();
             services.AddHttpClient<IGroundedAnswerClient, GroundedAnswerClient>(client => client.Timeout = System.Threading.Timeout.InfiniteTimeSpan)
                 .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
@@ -315,6 +319,7 @@ namespace PikaNoteAPI
             app.UseCors("Base");
             app.UseMiddleware<NoteAskErrors>();
             app.UseOiddictAuthenticationCookieSupport();
+            app.UseMiddleware<NoteEvidenceDelegationMiddleware>();
             app.UseAuthentication();
             app.UseMiddleware<ValidatedUserAuthenticationMiddleware>();
 

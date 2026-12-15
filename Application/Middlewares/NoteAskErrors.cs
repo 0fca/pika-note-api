@@ -30,7 +30,7 @@ public sealed class NoteAskErrors(RequestDelegate next)
         var original = context.RequestAborted;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(original);
         deadline.CancelAfter(TimeSpan.FromSeconds(controller == typeof(NoteIndexSyncController)
-            ? options.Value.AutoBackfillBatchTimeoutSeconds : options.Value.TotalSeconds));
+            ? options.Value.AutoBackfillBatchTimeoutSeconds : options.Value.RequestTimeoutSeconds));
         context.RequestAborted = deadline.Token;
         var started = Stopwatch.GetTimestamp();
         try
