@@ -395,6 +395,34 @@ public sealed class NoteAskIndexCoordinator(INoteAskMetadata metadata, ICoreNote
         }
     }
 
+    // Historical answer text is not current evidence. Nevertheless, its original
+    // Note scope must still be readable before another model may see that text.
+    public async Task AuthorizeHistory(string token, Guid bucketId, IReadOnlyList<Guid> noteIds, CancellationToken ct)
+    {
+        await core.Authorize(token, bucketId, ct);
+        if (await core.Encryption(token, bucketId, ct) is null)
+            throw new NoteAskException(403, "NOTE_HISTORY_DENIED", "Workspace history is unavailable.");
+        foreach (var id in noteIds)
+        {
+            var snapshot = await metadata.Read(id.ToString("D"), ct);
+            if (snapshot == null || snapshot.Note.IndexingEnabled == false ||
+                snapshot.Note.ContentMutationState != "ready" ||
+                !Guid.TryParse(snapshot.Note.Id, out var actualId) || actualId != id ||
+                !Guid.TryParse(snapshot.Note.BucketId, out var bucket) || bucket != bucketId ||
+                string.IsNullOrWhiteSpace(snapshot.Note.MachineName))
+                throw new NoteAskException(403, "NOTE_HISTORY_DENIED", "Workspace history is unavailable.");
+            // The canonical reader performs the current-user storage authorization.
+            // Discard the body and never expose it to this endpoint's caller.
+            _ = await core.Content(token, bucketId, snapshot.Note.MachineName, ct);
+            var current = await metadata.Read(id.ToString("D"), ct);
+            if (current == null || !Same(snapshot, current))
+                throw new NoteAskException(403, "NOTE_HISTORY_DENIED", "Workspace history is unavailable.");
+        }
+        await core.Authorize(token, bucketId, ct);
+        if (await core.Encryption(token, bucketId, ct) is null)
+            throw new NoteAskException(403, "NOTE_HISTORY_DENIED", "Workspace history is unavailable.");
+    }
+
     private static bool Same(NoteAskSnapshot left, NoteAskSnapshot right) =>
         left.Note.Id == right.Note.Id && left.Note.BucketId == right.Note.BucketId && left.ETag == right.ETag
         && left.Note.ContentRevision == right.Note.ContentRevision

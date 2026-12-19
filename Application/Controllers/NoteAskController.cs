@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using System.Threading;
 using System.ComponentModel.DataAnnotations;
 using System.Text.Json;
 using System.Threading.Tasks;
@@ -52,6 +54,50 @@ public sealed class NoteAskController(NoteAskService service, PdfExportRequestAu
     [DisableCors]
     [ApiExplorerSettings(IgnoreApi = true)]
     public Task<IActionResult> DelegateEvidence() => ReadRequest(false, true);
+
+    // Authorization-only endpoint for previously disclosed Workspace turns.
+    // No evidence, content, titles or grants are returned.
+    [HttpPost("delegate/history")]
+    [DisableCors]
+    [ApiExplorerSettings(IgnoreApi = true)]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    [RequestSizeLimit(16384)]
+    public async Task<IActionResult> AuthorizeHistory()
+    {
+        var token = ValidatedUserCredential.Get(HttpContext);
+        if (string.IsNullOrEmpty(token))
+            throw new NoteAskException(401, "NOTE_ASK_AUTHENTICATION", "Valid credentials are required.");
+        if (!await origin.IsTrustedMutation(HttpContext) || Startup.CountIdentityCookies(Request) != 0 ||
+            Request.Headers.ContainsKey("Origin"))
+            throw new NoteAskException(403, "NOTE_EVIDENCE_DELEGATION_DENIED", "Delegation requires bearer authentication.");
+        if (Request.ContentType?.Split(';')[0].Trim().Equals("application/json", StringComparison.OrdinalIgnoreCase) != true)
+            throw new NoteAskException(400, "NOTE_ASK_INVALID_REQUEST", "A JSON request is required.");
+        JsonDocument document;
+        try { document = await BoundedJson.Read(Request.Body, 16384, HttpContext.RequestAborted); }
+        catch (NoteAskException exception) when (exception.Status == 502)
+        { throw new NoteAskException(400, "NOTE_ASK_INVALID_REQUEST", "Invalid history scope."); }
+        using var json = document;
+        var root = json.RootElement;
+        if (!BoundedJson.HasExactProperties(root, "bucketId", "noteIds") ||
+            root.GetProperty("bucketId").ValueKind != JsonValueKind.String ||
+            !root.GetProperty("bucketId").TryGetGuid(out var bucket) || bucket == Guid.Empty ||
+            root.GetProperty("noteIds").ValueKind != JsonValueKind.Array ||
+            root.GetProperty("noteIds").GetArrayLength() > 384)
+            throw new NoteAskException(400, "NOTE_ASK_INVALID_REQUEST", "Invalid history scope.");
+        var ids = new System.Collections.Generic.HashSet<Guid>();
+        foreach (var item in root.GetProperty("noteIds").EnumerateArray())
+            if (item.ValueKind != JsonValueKind.String || !item.TryGetGuid(out var id) ||
+                id == Guid.Empty || !ids.Add(id))
+                throw new NoteAskException(400, "NOTE_ASK_INVALID_REQUEST", "Invalid history scope.");
+        var settings = HttpContext.RequestServices.GetRequiredService<IOptions<NoteAskOptions>>().Value;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(HttpContext.RequestAborted);
+        deadline.CancelAfter(TimeSpan.FromSeconds(settings.RetrievalSeconds));
+        await service.AuthorizeDelegation(token, bucket, deadline.Token);
+        var coordinator = HttpContext.RequestServices.GetRequiredService<NoteAskIndexCoordinator>();
+        using var gate = NoteAskCapacity.Enter(HttpContext.RequestServices.GetRequiredService<NoteAskCapacity>().Ask);
+        await coordinator.AuthorizeHistory(token, bucket, ids.ToArray(), deadline.Token);
+        return NoContent();
+    }
 
     private async Task<IActionResult> ReadRequest(bool evidenceOnly, bool issueGrant)
     {
