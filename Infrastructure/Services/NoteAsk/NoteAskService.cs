@@ -268,11 +268,15 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
             if (ranked.Count > 16 || ranked.Any(item => item.BucketId != bucketId ||
                 item.Title is not { Length: <= 160 } || item.Text is not { Length: <= 1200 }))
                 throw new NoteAskException(502, "NOTE_ASK_INVALID_INDEX", "The index returned invalid evidence.");
-            foreach (var item in ranked.Select(candidate => (Candidate: candidate,
+            var lexical = options.Value.SharedEvidenceLexicalRankingEnabled;
+            var ordered = lexical
+                ? ranked.Select(candidate => (Candidate: candidate,
                          Rank: NoteAskTerms.EvidenceMatchRank(question, candidate.Title, candidate.Text)))
-                     .Where(item => item.Rank > 0).OrderByDescending(item => item.Rank).Select(item => item.Candidate))
+                     .Where(item => item.Rank > 0).OrderByDescending(item => item.Rank).Select(item => item.Candidate)
+                : ranked.OrderByDescending(item => NoteAskTerms.TitleMatchRank(question, item.Title));
+            foreach (var item in ordered)
             {
-                if (candidates.Any(x => x.NoteId == item.NoteId)) continue;
+                if (candidates.Any(x => x.NoteId == item.NoteId) || (!lexical && !Relevant(item, terms))) continue;
                 if (!await coordinator.Verify(token, item, ct))
                 {
                     await index.Invalidate(bucketId, item.NoteId, ct);

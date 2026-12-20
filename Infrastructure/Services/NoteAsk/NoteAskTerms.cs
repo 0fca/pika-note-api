@@ -126,7 +126,8 @@ public static class NoteAskTerms
             int field = line.IndexOf(':');
             if (field < 0) field = line.IndexOf('=');
             // A key/value line is useful for questions about identifiers and named fields.
-            int keyMatch = field > 0 && field <= 80 && specific.Any(Extract(line[..field]).Contains) ? 2 : 0;
+            var keys = field > 0 && field <= 80 ? Extract(line[..field]).ToHashSet(StringComparer.Ordinal) : null;
+            int keyMatch = keys is not null && specific.Any(keys.Contains) ? 2 : 0;
             local = Math.Max(local, overlap * 2 + keyMatch);
         }
         // Title discovery remains an independent, strongest intentional signal.
