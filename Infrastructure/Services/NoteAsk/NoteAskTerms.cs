@@ -103,6 +103,37 @@ public static class NoteAskTerms
         return false;
     }
 
+    // Shared evidence retrieval: deterministic lexical and local structure signals.
+    // Called only on the already bounded provider shortlist; no model, embedding,
+    // extra storage access or change to the authoritative verification path.
+    public static int EvidenceMatchRank(string question, string title, string evidence)
+    {
+        var query = Extract(question).Take(32).ToArray();
+        if (query.Length == 0) return 0;
+        var titleTerms = Extract(title).ToHashSet(StringComparer.Ordinal);
+        var bodyTerms = Extract(evidence).ToHashSet(StringComparer.Ordinal);
+        var count = query.Count(term => titleTerms.Contains(term) || bodyTerms.Contains(term));
+        if (count == 0) return 0;
+        var specific = query.Where(term => !Generic.Contains(term)).ToArray();
+        int exact = specific.Count(term => titleTerms.Contains(term) || bodyTerms.Contains(term));
+        int literal = specific.Count(term => (IsIdentifier(term) || term.All(char.IsDigit)) &&
+            (titleTerms.Contains(term) || bodyTerms.Contains(term)));
+        int local = 0;
+        foreach (var line in evidence.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            var words = Extract(line).ToHashSet(StringComparer.Ordinal);
+            int overlap = specific.Count(words.Contains);
+            int field = line.IndexOf(':');
+            if (field < 0) field = line.IndexOf('=');
+            // A key/value line is useful for questions about identifiers and named fields.
+            int keyMatch = field > 0 && field <= 80 && specific.Any(Extract(line[..field]).Contains) ? 2 : 0;
+            local = Math.Max(local, overlap * 2 + keyMatch);
+        }
+        // Title discovery remains an independent, strongest intentional signal.
+        return TitleMatchRank(question, title) * 10000 + exact * 16 + literal * 8 +
+            count * 2 + query.Count(titleTerms.Contains) + local;
+    }
+
     private static bool IsIdentifier(string term) =>
         term is "wireguard" or "ipv6" or ".net" or "c++" or "c#"
         || (term.Length >= 3 && term.Any(char.IsDigit) && term.Any(char.IsLetter))

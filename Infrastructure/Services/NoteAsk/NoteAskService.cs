@@ -265,11 +265,14 @@ public sealed class NoteAskService(INoteAskIndex index, ICoreNoteReader core, No
         async Task Find()
         {
             var ranked = await index.Search(bucketId, string.Join(' ', terms), terms, 16, ct);
-            foreach (var item in ranked.OrderByDescending(item => NoteAskTerms.TitleMatchRank(question, item.Title)))
+            if (ranked.Count > 16 || ranked.Any(item => item.BucketId != bucketId ||
+                item.Title is not { Length: <= 160 } || item.Text is not { Length: <= 1200 }))
+                throw new NoteAskException(502, "NOTE_ASK_INVALID_INDEX", "The index returned invalid evidence.");
+            foreach (var item in ranked.Select(candidate => (Candidate: candidate,
+                         Rank: NoteAskTerms.EvidenceMatchRank(question, candidate.Title, candidate.Text)))
+                     .Where(item => item.Rank > 0).OrderByDescending(item => item.Rank).Select(item => item.Candidate))
             {
-                if (item.BucketId != bucketId || item.Title.Length > 160 || item.Text.Length > 1200)
-                    throw new NoteAskException(502, "NOTE_ASK_INVALID_INDEX", "The index returned invalid evidence.");
-                if (candidates.Any(x => x.NoteId == item.NoteId) || !Relevant(item, terms)) continue;
+                if (candidates.Any(x => x.NoteId == item.NoteId)) continue;
                 if (!await coordinator.Verify(token, item, ct))
                 {
                     await index.Invalidate(bucketId, item.NoteId, ct);
