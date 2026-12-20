@@ -377,6 +377,47 @@ public sealed class NoteAskServiceTests
     }
 }
 
+public sealed class WorkspaceHistoryAuthorizationTests
+{
+    [Fact]
+    public async Task HistoryRequiresCurrentReadableNoteAndNeverQueriesIndex()
+    {
+        using var fixture = new NoteAskFixture();
+        var note = fixture.Add("Private", "private content");
+        var options = Microsoft.Extensions.Options.Options.Create(fixture.Options);
+        var coordinator = new NoteAskIndexCoordinator(fixture.Metadata.Object, fixture.Core.Object,
+            fixture.Index.Object, new NoteAskExtractor(options), options);
+        var ids = new[] { Guid.Parse(note.Note.Id) };
+        await coordinator.AuthorizeHistory(fixture.Token, fixture.Bucket, ids, default);
+        fixture.Core.Verify(x => x.Content(fixture.Token, fixture.Bucket, note.Note.MachineName,
+            It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Empty(fixture.Index.Invocations);
+        fixture.Notes.Clear();
+        var error = await Assert.ThrowsAsync<NoteAskException>(() =>
+            coordinator.AuthorizeHistory(fixture.Token, fixture.Bucket, ids, default));
+        Assert.Equal(403, error.Status);
+        fixture.Core.Verify(x => x.Content(fixture.Token, fixture.Bucket, note.Note.MachineName,
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task HistoryDeniesWhenBucketEncryptionCannotBeEstablished()
+    {
+        using var fixture = new NoteAskFixture();
+        var note = fixture.Add("Private", "private content");
+        fixture.Core.Setup(x => x.Encryption(fixture.Token, fixture.Bucket, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((bool?)null);
+        var options = Microsoft.Extensions.Options.Options.Create(fixture.Options);
+        var coordinator = new NoteAskIndexCoordinator(fixture.Metadata.Object, fixture.Core.Object,
+            fixture.Index.Object, new NoteAskExtractor(options), options);
+        var error = await Assert.ThrowsAsync<NoteAskException>(() =>
+            coordinator.AuthorizeHistory(fixture.Token, fixture.Bucket, new[] { Guid.Parse(note.Note.Id) }, default));
+        Assert.Equal(403, error.Status);
+        fixture.Core.Verify(x => x.Content(It.IsAny<string>(), It.IsAny<Guid>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+}
+
 internal sealed class NoteAskFixture : IDisposable
 {
     public Guid Bucket { get; } = Guid.NewGuid();

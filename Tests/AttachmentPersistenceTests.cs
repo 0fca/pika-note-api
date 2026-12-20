@@ -320,7 +320,9 @@ public class AttachmentPersistenceTests
             return Task.FromResult<PikaNoteAPI.Domain.Contract.NoteAskSnapshot?>(new(note, "pending-etag"));
         }
         public Task<bool> Complete(string id, string bucketId, string operation, string locator, string title, string type,
-            CancellationToken cancellationToken) => Task.FromResult(note.CompleteContentMutation(operation, locator, title, type));
+            bool indexingEnabled, CancellationToken cancellationToken) =>
+            // This attachment-only fake does not model the persisted indexing flag.
+            Task.FromResult(note.CompleteContentMutation(operation, locator, title, type));
         public Task<bool> AdoptLegacy(PikaNoteAPI.Domain.Contract.NoteAskSnapshot snapshot, string revision, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task<bool> Delete(PikaNoteAPI.Domain.Contract.NoteAskSnapshot snapshot, string operation, CancellationToken cancellationToken) => throw new NotSupportedException();
     }
