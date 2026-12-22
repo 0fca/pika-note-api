@@ -160,3 +160,13 @@ an ambiguous Core upload must be reconciled, not re-uploaded blindly. Store
 retries can finish an attachment without recreating the PDF. Filesystem deletion
 failures are logged safely and retried by cleanup rather than reported as
 successful deletion.
+
+## Container logging
+
+The API uses the built-in .NET console provider only. Error and critical
+records go to stderr; other enabled records go to stdout. Configure the
+existing `Logging:LogLevel` category settings (for example,
+`Logging__LogLevel__Default=Information`). OpenIddict redaction and warning
+filters remain in place. Docker's existing json-file configuration controls
+retention; no application log volume is required. Inspect with
+`docker service logs --tail 100 -f <service>` or `docker logs <container>`.
