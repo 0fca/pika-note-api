@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Explicitly use the .NET console provider only, routing errors to stderr
+  and leaving log persistence/rotation to Docker.
+
 - Repair committed PDF regression conflicts against the current Core storage
   facade, retaining collision, digest and safe failure coverage.
 - Add disabled-by-default, backend-only NoteAsk v1 with selected-bucket lexical

@@ -3,6 +3,7 @@ using System.Linq;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 
 namespace PikaNoteAPI
@@ -18,6 +19,12 @@ namespace PikaNoteAPI
 
         public static IHostBuilder CreateHostBuilder(string[] args) =>
             Host.CreateDefaultBuilder(args)
+                .ConfigureLogging(logging =>
+                {
+                    // Docker owns log persistence; do not attach file or duplicate providers.
+                    logging.ClearProviders();
+                    logging.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Error);
+                })
                 .ConfigureWebHostDefaults(webBuilder =>
                 {
                     webBuilder.UseStartup<Startup>();
