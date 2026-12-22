@@ -7,6 +7,7 @@ public sealed class NoteAskOptions
     public bool Enabled { get; set; }
     public bool IndexEnabled { get; set; }
     public bool SharedEvidenceEnabled { get; set; }
+    public bool SharedEvidenceLexicalRankingEnabled { get; set; }
     public bool UseAgentExecution { get; set; }
     public Guid? ExecutionAgentId { get; set; }
     public int ExecutionTimeoutSeconds { get; set; } = 60;

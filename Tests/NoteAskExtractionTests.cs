@@ -14,6 +14,17 @@ public sealed class NoteAskExtractionTests
     private readonly NoteAskExtractor extractor = new();
 
     [Fact]
+    public void SharedEvidenceRankingPrefersExactIdentifiersAndLocalFields()
+    {
+        Assert.True(NoteAskTerms.EvidenceMatchRank("What is the login?", "Access", "login: test333") >
+            NoteAskTerms.EvidenceMatchRank("What is the login?", "Access", "The login was discussed."));
+        Assert.Equal(0, NoteAskTerms.EvidenceMatchRank("test333", "Access", "test3334"));
+        Assert.True(NoteAskTerms.EvidenceMatchRank("WireGuard IPv6", "Network", "WireGuard IPv6") >
+            NoteAskTerms.EvidenceMatchRank("WireGuard IPv6", "Network", "WireGuard\nIPv6"));
+        Assert.Equal(0, NoteAskTerms.EvidenceMatchRank("3", "Access", "13"));
+    }
+
+    [Fact]
     public void MaskedHtmlSubtreesAreRemovedButOtherEvidenceRemains()
     {
         var content = "<p>WireGuard uses UDP 51820.</p><div data-pika-mask='1'>DO_NOT_INDEX_SECRET<input type='password' value='SECOND_SECRET'></div><p>Backups last 14 days.</p>";
