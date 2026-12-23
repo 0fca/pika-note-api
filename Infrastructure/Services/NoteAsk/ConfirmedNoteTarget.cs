@@ -11,7 +11,7 @@ namespace PikaNoteAPI.Infrastructure.Services.NoteAsk;
 
 // Request-scoped adapter; original bearer is never persisted.
 public sealed class ConfirmedNoteTarget(string token, INoteRepository repository, INoteAskMetadata metadata,
-    ICoreNoteReader core, NoteStorageHttpClient storage) : IConfirmedNoteTarget
+    ICoreNoteReader core, INoteStorageHttpClient storage) : IConfirmedNoteTarget
 {
     public async Task<bool> Authorize(ConfirmedNoteCommand command, CancellationToken ct)
     {
