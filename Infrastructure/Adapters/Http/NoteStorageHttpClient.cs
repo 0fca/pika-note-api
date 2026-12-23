@@ -69,6 +69,51 @@ public class NoteStorageHttpClient : INoteStorageHttpClient
             throw new AuthenticationException("It appears that core system could not authenticate us");
         }
     }
+    // Same Core route, query shape and AddNoteResultDTO. Opt in using headers,
+    // with the original user credential kept out of the URI.
+    public async Task<AddNoteResultDTO?> ConfirmedCreateNoteObject(
+        string token, Guid objectId, Guid bucketId, string name, string canonicalHtml,
+        bool reconcile, CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(_configuration.GetConnectionString("PikaCoreAPI"), UriKind.Absolute, out var address) ||
+            address.Scheme != Uri.UriSchemeHttps || address.UserInfo.Length != 0 ||
+            address.Query.Length != 0 || address.Fragment.Length != 0)
+            throw new InvalidOperationException("Confirmed Note storage requires a configured HTTPS endpoint.");
+        using var http = await CreateAuthenticatedClient(cancellationToken);
+        using var request = new HttpRequestMessage(reconcile ? HttpMethod.Get : HttpMethod.Post,
+            CreateReadStorageUri(http.BaseAddress!, reconcile ? "NoteStorage/Content" : "NoteStorage",
+                bucketId.ToString("D"), objectId.ToString("D")));
+        if (reconcile)
+            request.Headers.Add("X-Pika-Confirmed-Title", Convert.ToBase64String(Encoding.UTF8.GetBytes(name)));
+        else
+            request.Content = new StringContent(JsonSerializer.Serialize(new { name, content = canonicalHtml }),
+                Encoding.UTF8, "application/json");
+        request.Headers.Add("X-Pika-User-Token", token);
+        request.Headers.Add("X-Pika-Confirmed-Create", reconcile ? "reconcile" : "create");
+        using var response = await http.SendAsync(request, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict)
+            return null;
+        response.EnsureSuccessStatusCode();
+        if (response.StatusCode != (reconcile ? HttpStatusCode.OK : HttpStatusCode.Accepted) ||
+            !response.Headers.TryGetValues("X-Pika-Confirmed-Create", out var profile) ||
+            !profile.SequenceEqual(new[] { "verified" }, StringComparer.Ordinal))
+            return null;
+        await using var body = await response.Content.ReadAsStreamAsync(cancellationToken);
+        if (!reconcile)
+            return await JsonSerializer.DeserializeAsync<AddNoteResultDTO>(body, cancellationToken: cancellationToken);
+        using var document = await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken);
+        if (document.RootElement.ValueKind != JsonValueKind.Object ||
+            !document.RootElement.TryGetProperty("content", out var actual) ||
+            actual.ValueKind != JsonValueKind.String ||
+            !string.Equals(actual.GetString(), canonicalHtml, StringComparison.Ordinal) ||
+            !response.Headers.TryGetValues("X-Pika-Confirmed-Locator", out var locators))
+            return null;
+        var values = locators.ToArray();
+        if (values.Length != 1 || string.IsNullOrWhiteSpace(values[0]))
+            return null;
+        return new AddNoteResultDTO { BucketId = bucketId.ToString("D"), MachineName = values[0] };
+    }
+
     public Task<UpdateNoteResultDTO?> UpdateNoteObject(
         string token,
         string objectName,

@@ -25,6 +25,7 @@ using PikaNoteAPI.Application.Controllers;
 using PikaNoteAPI.Application.Middlewares;
 using PikaNoteAPI.Domain;
 using PikaNoteAPI.Domain.Contract;
+using PikaNoteAPI.Domain.ConfirmedActions;
 using PikaNoteAPI.Infrastructure.Adapters.Http;
 using PikaNoteAPI.Infrastructure.Adapters.Http.Repositories;
 using PikaNoteAPI.Infrastructure.Services.Chat;
@@ -270,6 +271,24 @@ namespace PikaNoteAPI
                 NpgsqlDataSource.Create(provider.GetRequiredService<IOptions<NoteAskOptions>>().Value.PostgresConnectionString!));
             services.AddSingleton<INoteAskExtractor, NoteAskExtractor>();
             services.AddSingleton<INoteRepository>(_ => InitializeCosmosRepositoryAsync().GetAwaiter().GetResult());
+            // Lazy and separate from the ordinary Note container; disabled
+            // deployments never resolve this ledger or provision its container.
+            services.AddSingleton<CosmosClient>(_ => new CosmosClient(Configuration.GetConnectionString("Main")));
+            services.AddSingleton<IConfirmedNoteLedger>(provider =>
+            {
+                var client = provider.GetRequiredService<CosmosClient>();
+                var databaseName = Configuration["DatabaseName"];
+                var notesName = Configuration["ContainerName"];
+                var name = Configuration["ConfirmedNoteCreate:LedgerContainer"] ?? notesName + "-confirmed-actions";
+                if (string.IsNullOrWhiteSpace(databaseName) || string.IsNullOrWhiteSpace(notesName) ||
+                    string.IsNullOrWhiteSpace(name) || name == notesName)
+                    throw new InvalidOperationException("A separate confirmed action ledger container is required.");
+                var database = client.GetDatabase(databaseName);
+                var result = database.CreateContainerIfNotExistsAsync(name, "/id").GetAwaiter().GetResult();
+                if (result.Resource.PartitionKeyPath != "/id" || result.Resource.DefaultTimeToLive is > 0)
+                    throw new InvalidOperationException("Confirmed action ledger requires /id and no default expiry.");
+                return new CosmosConfirmedNoteLedger(result.Container);
+            });
             services.AddSingleton<INoteAskMetadata>(provider => (INoteAskMetadata)provider.GetRequiredService<INoteRepository>());
             services.AddTransient<NoteAskIndexCoordinator>();
             services.AddTransient<NoteAskService>();
