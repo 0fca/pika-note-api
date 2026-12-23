@@ -1,5 +1,11 @@
 ﻿using System;
 using System.Data;
+using System.Linq;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using PikaNoteAPI.Adapters.Database.Note.Repositories;
+using PikaNoteAPI.Domain.ConfirmedActions;
+using PikaNoteAPI.Infrastructure.Adapters.Http;
 using System.Security.Authentication;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
@@ -76,6 +82,11 @@ namespace PikaNoteAPI.Application.Controllers
             [FromQuery] string bucketId
             )
         {
+            // Opt-in via the existing POST /notes contract; ordinary clients
+            // and ordinary HTML notes continue through the legacy path.
+            if (Request.Headers.ContainsKey("Idempotency-Key"))
+                return await AddConfirmed(note, bucketId);
+
             if (note == null)
             {
                 return BadRequest("Note is null");
@@ -115,6 +126,57 @@ namespace PikaNoteAPI.Application.Controllers
                 apiResponse.Message = "Couldn't add note";
                 apiResponse.Success = false;
                 return StatusCode(500, apiResponse);
+            }
+        }
+
+        private async Task<IActionResult> AddConfirmed(NoteAddUpdateDto? note, string bucketId)
+        {
+            Response.Headers.CacheControl = "no-store";
+            var services = HttpContext.RequestServices;
+            if (!services.GetRequiredService<IConfiguration>().GetValue<bool>("ConfirmedNoteCreate:Enabled"))
+                return StatusCode(403, new ApiResponse { Success = false, Message = "Confirmed Note creation is disabled." });
+
+            var keys = Request.Headers["Idempotency-Key"];
+            if (keys.Count != 1 || !Guid.TryParseExact(keys[0], "D", out var key) || key == Guid.Empty ||
+                Request.Query["bucketId"].Count != 1 ||
+                !Guid.TryParseExact(bucketId, "D", out var bucket) || bucket == Guid.Empty ||
+                note == null || (note.Type != null && note.Type != "note") || note.IndexingEnabled == false ||
+                !ConfirmedNotePayload.TryRender(note.Name, note.Content, out _))
+                return BadRequest(new ApiResponse { Success = false, Message = "Invalid confirmed Note request." });
+
+            var token = ValidatedUserCredential.Get(HttpContext);
+            var identity = services.GetRequiredService<UserTokenValidationSettings>();
+            var subjects = User.Identities.Where(i => i.IsAuthenticated)
+                .SelectMany(i => i.FindAll("sub")).Select(c => c.Value).Distinct(StringComparer.Ordinal).ToArray();
+            if (Startup.CountIdentityCookies(Request) != 0 || string.IsNullOrWhiteSpace(token) ||
+                !identity.IsConfigured || subjects.Length != 1 || string.IsNullOrWhiteSpace(subjects[0]))
+                return Unauthorized();
+
+            try
+            {
+                var target = new ConfirmedNoteTarget(token, services.GetRequiredService<INoteRepository>(),
+                    services.GetRequiredService<INoteAskMetadata>(), services.GetRequiredService<ICoreNoteReader>(),
+                    services.GetRequiredService<NoteStorageHttpClient>());
+                var coordinator = new ConfirmedNoteCreate(services.GetRequiredService<IConfirmedNoteLedger>(), target);
+                var result = await coordinator.Execute(new(identity.Issuer.AbsoluteUri, subjects[0], key, bucket,
+                    note.Name, note.Content), HttpContext.RequestAborted);
+                if (result.Outcome == ConfirmedNoteOutcome.Succeeded && result.NoteId is { } id)
+                    return Created($"/notes/{id:D}", new ApiResponse
+                    {
+                        Success = true, Message = "Added note successfully", Payload = new { Id = id.ToString("D") }
+                    });
+                if (result.Outcome == ConfirmedNoteOutcome.Conflict)
+                    return Conflict(new ApiResponse { Success = false, Message = "Confirmation key conflicts with an existing request." });
+                if (result.Outcome == ConfirmedNoteOutcome.Forbidden)
+                    return StatusCode(403, new ApiResponse { Success = false, Message = "Access denied." });
+                return StatusCode(202, new ApiResponse { Success = false, Message = "Note creation outcome unknown. Reconcile using the same key." });
+            }
+            catch (OperationCanceledException) when (HttpContext.RequestAborted.IsCancellationRequested) { throw; }
+            catch (Exception)
+            {
+                // A failed call could have committed. The caller must retain
+                // the same key and may only reconcile, not create a new key.
+                return StatusCode(503, new ApiResponse { Success = false, Message = "Note creation outcome unknown. Reconcile using the same key." });
             }
         }
 
