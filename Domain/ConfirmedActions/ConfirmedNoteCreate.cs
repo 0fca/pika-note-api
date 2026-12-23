@@ -17,7 +17,8 @@ public sealed record NoteCreateReservation(string Id, string Digest, Guid Bucket
 
 public sealed record NoteCreateClaim(NoteCreateReservation Reservation, bool Won);
 
-public enum ConfirmedNoteOutcome { Succeeded, OutcomeUnknown, Conflict, Forbidden }
+public enum ConfirmedNoteOutcome { Succeeded, OutcomeUnknown, Conflict, Forbidden, Replayed, Gone }
+public enum ConfirmedNotePresence { Ready, Missing, Unavailable, Forbidden }
 
 public sealed record ConfirmedNoteResult(ConfirmedNoteOutcome Outcome, Guid? NoteId = null);
 
@@ -39,6 +40,10 @@ public interface IConfirmedNoteTarget
     // Read-only storage inspection; may finalize matching pending metadata.
     // MUST NOT create, overwrite or recreate an object, even if it is absent.
     Task<bool> Reconcile(ConfirmedNoteCommand command, NoteCreateReservation reservation, CancellationToken ct);
+
+    // Historical success is not current existence. Inspect authoritative metadata
+    // without mutating storage or requiring the original content to remain unchanged.
+    Task<ConfirmedNotePresence> InspectCompleted(NoteCreateReservation reservation, CancellationToken ct);
 }
 
 public sealed class ConfirmedNoteCreate(IConfirmedNoteLedger ledger, IConfirmedNoteTarget target)
@@ -72,7 +77,7 @@ public sealed class ConfirmedNoteCreate(IConfirmedNoteLedger ledger, IConfirmedN
             return new(ConfirmedNoteOutcome.Forbidden);
 
         if (reservation.Succeeded)
-            return new(ConfirmedNoteOutcome.Succeeded, reservation.NoteId);
+            return await CompletedResult(command, reservation, created: false, ct);
 
         // A dropped reservation response, process crash or failed target call
         // does not transfer the write lease to a replay. Reconciliation only.
@@ -85,11 +90,27 @@ public sealed class ConfirmedNoteCreate(IConfirmedNoteLedger ledger, IConfirmedN
             return new(ConfirmedNoteOutcome.OutcomeUnknown);
 
         await ledger.Complete(reservation, ct);
-        // Current authorization also gates the final disclosure.
+        return await CompletedResult(command, reservation, created: claim.Won, ct);
+    }
+
+    private async Task<ConfirmedNoteResult> CompletedResult(ConfirmedNoteCommand command,
+        NoteCreateReservation reservation, bool created, CancellationToken ct)
+    {
+        var presence = await target.InspectCompleted(reservation, ct);
+
+        // A missing Note does not remove its completed receipt or grant a
+        // new write lease. Reauthorize even before disclosing deletion.
         if (!await target.Authorize(command, ct))
             return new(ConfirmedNoteOutcome.Forbidden);
 
-        return new(ConfirmedNoteOutcome.Succeeded, reservation.NoteId);
+        return presence switch
+        {
+            ConfirmedNotePresence.Ready => new(
+                created ? ConfirmedNoteOutcome.Succeeded : ConfirmedNoteOutcome.Replayed, reservation.NoteId),
+            ConfirmedNotePresence.Missing => new(ConfirmedNoteOutcome.Gone),
+            ConfirmedNotePresence.Forbidden => new(ConfirmedNoteOutcome.Forbidden),
+            _ => new(ConfirmedNoteOutcome.OutcomeUnknown)
+        };
     }
 
     // Versioned field framing, independent of JSON input property ordering.

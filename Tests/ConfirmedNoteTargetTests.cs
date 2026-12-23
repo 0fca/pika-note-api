@@ -59,6 +59,31 @@ public sealed class ConfirmedNoteTargetTests
         Assert.Empty(f.Repository.Invocations);
     }
 
+    [Fact]
+    public async Task CompletedReceiptMissingMetadataIsGoneWithoutTouchingStorage()
+    {
+        var f = new Fixture();
+        f.Metadata.Setup(x => x.Read(f.Id, It.IsAny<CancellationToken>())).ReturnsAsync((NoteAskSnapshot?)null);
+        Assert.Equal(ConfirmedNotePresence.Missing, await f.Target.InspectCompleted(f.Reservation, default));
+        Assert.Empty(f.Storage.Invocations);
+        Assert.Empty(f.Repository.Invocations);
+    }
+
+    [Fact]
+    public async Task CompletedReceiptAllowsEditedCurrentNoteButNotPendingMutation()
+    {
+        var f = new Fixture();
+        var note = f.Note();
+        var edit = Guid.NewGuid().ToString("D");
+        note.BeginCreation(edit);
+        f.Metadata.Setup(x => x.Read(f.Id, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new NoteAskSnapshot(note, "etag"));
+        Assert.Equal(ConfirmedNotePresence.Unavailable, await f.Target.InspectCompleted(f.Reservation, default));
+        Assert.True(note.CompleteContentMutation(edit, "updated-protected", "Edited", note.Type));
+        Assert.Equal(ConfirmedNotePresence.Ready, await f.Target.InspectCompleted(f.Reservation, default));
+        Assert.Empty(f.Storage.Invocations);
+    }
+
     private sealed class Fixture
     {
         public readonly Mock<INoteRepository> Repository = new();

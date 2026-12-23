@@ -165,6 +165,13 @@ namespace PikaNoteAPI.Application.Controllers
                     {
                         Success = true, Message = "Added note successfully", Payload = new { Id = id.ToString("D") }
                     });
+                if (result.Outcome == ConfirmedNoteOutcome.Replayed && result.NoteId is { } existingId)
+                    return Ok(new ApiResponse
+                    {
+                        Success = true, Message = "Note already created.", Payload = new { Id = existingId.ToString("D") }
+                    });
+                if (result.Outcome == ConfirmedNoteOutcome.Gone)
+                    return StatusCode(410, new ApiResponse { Success = false, Message = "The Note created by this confirmation no longer exists. This key cannot be reused." });
                 if (result.Outcome == ConfirmedNoteOutcome.Conflict)
                     return Conflict(new ApiResponse { Success = false, Message = "Confirmation key conflicts with an existing request." });
                 if (result.Outcome == ConfirmedNoteOutcome.Forbidden)

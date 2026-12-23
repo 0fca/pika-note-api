@@ -47,6 +47,22 @@ public sealed class ConfirmedNoteTarget(string token, INoteRepository repository
         return await VerifyAndComplete(command, reservation, html, true, ct);
     }
 
+    public async Task<ConfirmedNotePresence> InspectCompleted(NoteCreateReservation reservation, CancellationToken ct)
+    {
+        var id = reservation.NoteId.ToString("D");
+        var snapshot = await metadata.Read(id, ct);
+        if (snapshot == null)
+            return ConfirmedNotePresence.Missing;
+        // A receipt scoped to the original bucket must not disclose a Note
+        // belonging to another bucket. Later legitimate edits are allowed.
+        if (snapshot.Note.Id != id || !Guid.TryParse(snapshot.Note.BucketId, out var actualBucket) ||
+            actualBucket != reservation.BucketId)
+            return ConfirmedNotePresence.Forbidden;
+        return snapshot.Note.ContentMutationState == "ready" &&
+            !string.IsNullOrWhiteSpace(snapshot.Note.MachineName)
+            ? ConfirmedNotePresence.Ready : ConfirmedNotePresence.Unavailable;
+    }
+
     private async Task<bool> VerifyAndComplete(ConfirmedNoteCommand command, NoteCreateReservation reservation,
         string html, bool reconcile, CancellationToken ct)
     {
